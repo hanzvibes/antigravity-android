@@ -46,6 +46,7 @@ fi
 python3 "$ROOT/web/tests/test_patch_main_sandbox.py"
 python3 "$ROOT/web/tests/test_patch_main_skill_md.py"
 python3 "$ROOT/web/tests/test_stream_recovery.py"
+python3 "$ROOT/web/tests/test_signin_resume.py"
 python3 "$ROOT/web/tests/test_code_readability.py"
 python3 "$ROOT/web/tests/test_tablet_scale.py"
 python3 "$ROOT/web/tests/test_perf_patch.py"

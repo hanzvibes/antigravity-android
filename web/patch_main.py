@@ -48,6 +48,20 @@ Applies four independent, idempotent patches to the staged upstream bundle:
    Markdown files even when the picker supplies no usable MIME type.
    Files are then read as text (1 MB limit) exactly like any other
    text attachment; nothing else changes.
+5. Spurious sign-in screen on resume (upstream issue #20 remainder):
+   the auth validator ``Yy`` signs the user out the moment
+   ``getAuthStatus`` returns ``hasValidAuth:false`` with no
+   ``failureDetails`` -- even for a live signed-in session, with zero
+   retries. The core returns exactly that ambiguous result when its own
+   auth checks cannot reach Google (reporter's core.log: peopleInfo
+   refresh and profile-picture fetch failing on DNS ``i/o timeout`` /
+   ``server misbehaving`` in the minute the welcome screen appeared,
+   token file untouched), while the ``catch`` branch of the same
+   function already treats thrown network errors as transient and never
+   disturbs a live session over them. The patch makes the ambiguous
+   branch match: retry with the existing backoff, and once retries are
+   spent keep the current session (boot still signs out, as before, so
+   a genuinely unsigned-in boot still reaches the welcome screen).
 
 Safe, idempotent, and resilient to upstream changes. Fail-closed: if a
 patch pattern is not found exactly as expected, patching fails so the
@@ -280,6 +294,94 @@ def _apply_perf_patch(content):
           f"{len(PERF_HUNKS) - applied} already present")
     return content
 
+# --- Spurious sign-in screen on resume (upstream issue #20 remainder) ---
+#
+# The wrong trigger, in the minified auth validator `Yy` (LsAuthService):
+#
+#     if (k?.hasValidAuth) { ... AUTH_SUCCESS ... }
+#     else k?.failureDetails ? Zy(a, k)              // known failure: picker / error
+#                            : Wy(a, false)           // <-- ambiguous: SIGN_OUT at once
+#
+# `Wy` is the bundle's only runtime sender of SIGN_OUT (the other one is the
+# deliberate user logout). So a single `getAuthStatus` reply of
+# `hasValidAuth:false` with no `failureDetails` throws a signed-in user onto
+# the "Welcome to Antigravity App / Continue with Google" screen -- with no
+# retry and no regard for the live session. The core returns exactly that
+# ambiguous shape when its own auth checks cannot reach Google: the
+# reporter's core.log shows the peopleInfo refresh failing on DNS
+# ("server misbehaving") and the profile-picture fetch failing on DNS
+# ("i/o timeout") in the minute the welcome screen appeared, plus a
+# `read_projects_empty_id`, while the OAuth token file was byte-identical
+# (same size/mtime) before and after. A token that is genuinely gone is
+# reported by the other branch (`hasAuthToken` -> false); an ambiguous
+# `hasValidAuth:false` means "could not verify", not "signed out".
+#
+# The same function already knows this for *thrown* errors: its catch branch
+# retries network errors (via `oKa`) with backoff and, outside the
+# "uninitialized" boot state, never disturbs a live session over them. The
+# patch makes the ambiguous branch match that behaviour:
+#
+#   hunk 1 -- in `Yy`, the ambiguous arm retries with the existing backoff
+#             (2s/4s/8s/16s, same `1E3*2**(4-b)` formula and session guards
+#             as the catch branch). Once retries are spent, a live session
+#             is kept and the failure is recorded (`auth_status_ambiguous`);
+#             only a boot-time ("uninitialized") validation still signs out,
+#             so a genuinely unsigned-in boot still reaches the welcome
+#             screen instead of hanging on the splash.
+#   hunk 2 -- `checkCurrentAuthStatus()` (the mid-session re-validation,
+#             reached from the ToS-violation RPC interceptor and from
+#             tosViolation error notifications) called `Yy(this)` with a
+#             zero retry budget, so the ambiguous branch fired on the first
+#             bad reply. It now passes 3 retries (2s/4s/8s of backoff).
+#             The catch branch's retries only apply in "uninitialized"
+#             state, so this changes nothing for thrown errors.
+#
+# Deliberately NOT changed: the `hasToken:false` branch (the core
+# affirmatively reporting no token -- the token file was intact in the
+# report, so that branch did not fire), the `Zy` failureDetails cases
+# (structured, known auth failures), and the user-initiated `logout()`.
+#
+# Like the PERF patch: each old string must occur exactly once
+# (fail-closed otherwise), and an already-patched bundle is a no-op.
+# Skips cleanly when the auth validator is entirely absent (a minimal or
+# synthetic bundle with no auth code): there is nothing to rewrite.
+_SIGNIN_HUNKS = [
+    ('Yy ambiguous auth',
+     '}}else k?.failureDetails?g!=="validatingLogin"&&Zy(a,k):g!=="signedOut"&&g!=="validatingLogin"&&Wy(a,!1)',
+     '}}else if(k?.failureDetails){g!=="validatingLogin"&&Zy(a,k)}else if(g!=="signedOut"&&g!=="validatingLogin"){if(b>0){let n=4-b;e(await c(new Promise(q=>{setTimeout(q,1E3*2**n)})));return a.isLoggingOut||a._currentSessionId!==f?void 0:Yy(a,b-1)}if(g==="uninitialized")Wy(a,!1);else a.recordError("auth_status_ambiguous",new Error("getAuthStatus: hasValidAuth false without failureDetails; keeping current session"))}'),
+    ('checkCurrentAuthStatus retry budget',
+     'async checkCurrentAuthStatus(){var a=d,b=d;try{b(await a(Yy(this)))}finally{a()}}',
+     'async checkCurrentAuthStatus(){var a=d,b=d;try{b(await a(Yy(this,3)))}finally{a()}}'),
+]
+
+
+def _apply_signin_resume_patch(content):
+    """Never sign out on an ambiguous auth validation; new content or None."""
+    present_old = sum(1 for _, old, _ in _SIGNIN_HUNKS if content.count(old) >= 1)
+    present_new = sum(1 for _, _, new in _SIGNIN_HUNKS if content.count(new) >= 1)
+    if present_old == 0 and present_new == 0:
+        print("[web-patch] auth validator not present, skipping sign-in/resume patch")
+        return content
+    applied = 0
+    for name, old, new in _SIGNIN_HUNKS:
+        old_count = content.count(old)
+        new_count = content.count(new)
+        if old_count == 1 and new_count == 0:
+            content = content.replace(old, new, 1)
+            applied += 1
+        elif old_count == 0 and new_count >= 1:
+            pass  # already applied
+        else:
+            print(
+                f"[web-patch] sign-in/resume pattern ambiguous for {name}: "
+                f"old={old_count}, new={new_count} (expected exactly one of them)",
+                file=sys.stderr,
+            )
+            return None
+    print(f"[web-patch] sign-in/resume hunks: {applied} applied, "
+          f"{len(_SIGNIN_HUNKS) - applied} already present")
+    return content
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -303,11 +405,14 @@ def patch_main(file_path):
     content = _apply_perf_patch(content)
     if content is None:
         return False
+    content = _apply_signin_resume_patch(content)
+    if content is None:
+        return False
 
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(content)
 
-    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + md/markdown attachments + swipe/drag PERF)")
+    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + md/markdown attachments + swipe/drag PERF + sign-in/resume ambiguous-auth guard)")
     return True
 
 if __name__ == "__main__":
