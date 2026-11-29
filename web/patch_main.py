@@ -62,6 +62,33 @@ Applies four independent, idempotent patches to the staged upstream bundle:
    branch match: retry with the existing backoff, and once retries are
    spent keep the current session (boot still signs out, as before, so
    a genuinely unsigned-in boot still reaches the welcome screen).
+6. Stop button "already stopped" (upstream issue #23): the composer's
+   stop handler (`Us`) calls `cancelCascadeInvocation`; when the executor
+   is already dead the core answers "Executor is not currently running"
+   (server-side text, not in the bundle) and the catch only toasts
+   "Failed to stop agent" — nothing aborts the state stream or re-syncs,
+   so the streamed agent state stays RUNNING and the UI stays stuck on
+   "Working". The patched catch matches the (formatted) error against
+   /executor is not currently running/i: on a match it shows the
+   non-alarming "Agent already stopped" toast and asks the agent-state
+   provider to re-read the server's current page
+   (`requestPageUpdate`, a read-only RPC) so the display can correct
+   itself if the server no longer reports RUNNING; any other error keeps
+   the old failure toast and does no re-sync. The conversation-list
+   item's stop handler (`qa`, which calls `forceStopCascadeTree`) gets
+   the same toast distinction (it renders outside the conversation's
+   cascade context, so it has no provider handle to re-sync with).
+   No force-stop fallback: on a dead executor there is nothing left to
+   force-stop, and on a live one it would kill background tasks the user
+   did not ask to kill.
+
+   Mitigation, not a proven cure: the re-sync only helps if the server's
+   stored status is no longer RUNNING (or the server pushes fresh state
+   on the stream in response). If the core itself keeps the cascade
+   RUNNING after the executor dies, only a core fix clears it — see
+   web/tests/test_stop_button.mjs. The toast correction is the
+   guaranteed part: the user is no longer told the stop "failed" when
+   the agent had already stopped.
 
 Safe, idempotent, and resilient to upstream changes. Fail-closed: if a
 patch pattern is not found exactly as expected, patching fails so the
@@ -382,6 +409,85 @@ def _apply_signin_resume_patch(content):
           f"{len(_SIGNIN_HUNKS) - applied} already present")
     return content
 
+# --- Stop button: "already stopped" + re-sync (upstream issue #23) ------
+#
+# The composer's stop handler (Us, in the AgentManagerInputBox) calls
+# cancelCascadeInvocation; when the executor is already dead the core
+# answers "Executor is not currently running" and the catch only toasts
+# "Failed to stop agent". The "Working" indicator is derived from the
+# streamed agent state (status === RUNNING), which never leaves RUNNING
+# after the executor dies, so the UI stays stuck on "Working" and every
+# further tap on Stop fails the same way.
+#
+# The three hunks below:
+#   stop-bind: capture the agent-state provider at render time
+#     (Jy().cascadeContext.state.agentStateProvider — the same handle
+#     My()/SJa() read in this component tree) so the stop handler can
+#     re-sync through it. Jy() is already called during this
+#     component's render (via My()), so the context is present.
+#   stop-us: in the Us catch, match the formatted error against
+#     /executor is not currently running/i. On a match, show the
+#     non-alarming "Agent already stopped" toast and ask the provider
+#     to re-read the server's current page (requestPageUpdate, a
+#     read-only RPC); a failed re-sync is logged, never re-toasted.
+#     Any other error keeps the old "Failed to stop agent" toast and
+#     does no re-sync.
+#   stop-qa: the same toast distinction for the conversation-list
+#     item's stop handler (qa), which calls forceStopCascadeTree. It
+#     renders outside the conversation's cascade context, so it has no
+#     provider handle to re-sync with — toast only.
+#
+# Fail-closed, with the same carve-out as the PERF patch: when the stop
+# handlers are entirely absent (a minimal or synthetic bundle, e.g. the
+# sandbox test fixture), there is nothing to rewrite and skipping is
+# safe. When any hunk is only partially present, the bundle is
+# half-patched and the build must fail instead of shipping it.
+STOP_HUNKS = [
+    ('stop-bind',
+     'Y=Cy(),ea=Y.cancelCascadeInvocation,ca=Y.getRepoInfos,ha=Y.handleScreenRecording,ba=mDb(),',
+     'Y=Cy(),ea=Y.cancelCascadeInvocation,ca=Y.getRepoInfos,ha=Y.handleScreenRecording,stopStateProvider=Jy().cascadeContext.state.agentStateProvider,ba=mDb(),'),
+    ('stop-us',
+     'var iq=rBb(),Us=(0,A.useCallback)(async()=>{var dc=d,od=d;try{if(N("cancel_message_stream"),\n'
+     'f)if(K)iq({conversationId:f});else try{od(await dc(ea({cascadeId:f})))}catch(Zk){od(),Vj("conversation_stop_failed",Zk),en({title:"Failed to stop agent",message:gp(Zk),tag:"stop-conversation-error"})}}finally{dc()}},[f,K,iq,ea,N,Vj,en])',
+     'var iq=rBb(),Us=(0,A.useCallback)(async()=>{var dc=d,od=d;try{if(N("cancel_message_stream"),\n'
+     'f)if(K)iq({conversationId:f});else try{od(await dc(ea({cascadeId:f})))}catch(Zk){od(),Vj("conversation_stop_failed",Zk);if(/executor is not currently running/i.test(gp(Zk))){en({title:"Agent already stopped",message:gp(Zk),tag:"stop-conversation-error"});try{od(await dc(stopStateProvider.requestPageUpdate()))}catch(ra){Vj("conversation_stop_resync_failed",ra)}}else en({title:"Failed to stop agent",message:gp(Zk),tag:"stop-conversation-error"})}}finally{dc()}},[f,K,iq,ea,N,Vj,en,stopStateProvider])'),
+    ('stop-qa',
+     'qa=(0,A.useCallback)(async ma=>{var ja=d,pa=d;try{ma?.stopPropagation();try{pa(await ja(h({conversationId:a})))}catch(ia){pa(),c("conversation_stop_failed",ia),n({title:"Failed to stop conversation",tag:"stop-conversation-error"})}}finally{ja()}},\n[a,h,n,c])',
+     'qa=(0,A.useCallback)(async ma=>{var ja=d,pa=d;try{ma?.stopPropagation();try{pa(await ja(h({conversationId:a})))}catch(ia){pa(),c("conversation_stop_failed",ia);if(/executor is not currently running/i.test(gp(ia))){n({title:"Agent already stopped",message:gp(ia),tag:"stop-conversation-error"})}else n({title:"Failed to stop conversation",tag:"stop-conversation-error"})}}finally{ja()}},\n[a,h,n,c])'),
+]
+
+
+def _apply_stop_button_patch(content):
+    """Distinguish 'executor already dead' from 'stop failed' in the two
+    stop handlers; new content or None. Skips cleanly when the stop
+    handlers are entirely absent (a minimal or synthetic bundle, e.g.
+    the sandbox test fixture): there is nothing to rewrite, and failing
+    there would break unrelated patches. Fails closed when any hunk is
+    only partially present, so a half-patched bundle can never ship."""
+    present_old = sum(1 for _, old, _ in STOP_HUNKS if content.count(old) >= 1)
+    present_new = sum(1 for _, _, new in STOP_HUNKS if content.count(new) >= 1)
+    if present_old == 0 and present_new == 0:
+        print("[web-patch] stop handlers not present, skipping stop-button patch")
+        return content
+    applied = 0
+    for name, old, new in STOP_HUNKS:
+        old_count = content.count(old)
+        new_count = content.count(new)
+        if old_count == 1 and new_count == 0:
+            content = content.replace(old, new, 1)
+            applied += 1
+        elif old_count == 0 and new_count >= 1:
+            pass  # already applied
+        else:
+            print(
+                f"[web-patch] stop-button pattern ambiguous for {name}: "
+                f"old={old_count}, new={new_count} (expected exactly one of them)",
+                file=sys.stderr,
+            )
+            return None
+    print(f"[web-patch] stop-button hunks: {applied} applied, "
+          f"{len(STOP_HUNKS) - applied} already present")
+    return content
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -406,13 +512,14 @@ def patch_main(file_path):
     if content is None:
         return False
     content = _apply_signin_resume_patch(content)
+    content = _apply_stop_button_patch(content)
     if content is None:
         return False
 
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(content)
 
-    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + md/markdown attachments + swipe/drag PERF + sign-in/resume ambiguous-auth guard)")
+    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + md/markdown attachments + swipe/drag PERF + sign-in/resume ambiguous-auth guard + stop-button already-stopped)")
     return True
 
 if __name__ == "__main__":
