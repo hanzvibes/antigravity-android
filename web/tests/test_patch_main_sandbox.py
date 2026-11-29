@@ -22,9 +22,13 @@ import patch_main  # noqa: E402
 # Faithful excerpt of the W1a preset mapper from the minified bundle
 # (only the sandboxMode values matter here; the rest is trimmed).
 # The "Desktop Mode" marker makes the Desktop Mode step a no-op, so
-# these tests exercise the sandbox patch in isolation.
+# these tests exercise the sandbox patch in isolation. The uNa line is
+# included because patch_main() also runs the fail-closed skill.md step
+# (upstream #25), which requires the text-file extension map to be
+# present exactly once -- without it the whole patch run fails.
 W1A_UNPATCHED = (
     '/* Desktop Mode */\n'
+    'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python"};'
     'function W1a(a){switch(a){'
     'case "use_global":return{sandboxMode:void 0,autoExecutionPolicy:X};'
     'case "request_review":return{sandboxMode:!1,autoExecutionPolicy:Y};'
@@ -70,6 +74,12 @@ class SandboxPatchTest(unittest.TestCase):
 
     def test_already_patched_is_ok(self):
         already = W1A_UNPATCHED.replace("sandboxMode:!0", "sandboxMode:!1")
+        # The skill.md step also applies to this fixture's uNa line.
+        already = already.replace(
+            'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python"}',
+            'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python",'
+            'md:"text/markdown",markdown:"text/markdown"}',
+        )
         ok, out = _run_patch_main(already)
         self.assertTrue(ok)
         self.assertEqual(already, out)

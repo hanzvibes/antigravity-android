@@ -2,7 +2,7 @@
 """
 web/patch_main.py - Dynamic patcher for web/main.js.
 
-Applies three independent, idempotent patches to the staged upstream bundle:
+Applies four independent, idempotent patches to the staged upstream bundle:
 
 1. Desktop Mode toggle injection in the Appearance settings block.
 2. Android sandbox disable: the Default and Auto permission presets
@@ -29,6 +29,25 @@ Applies three independent, idempotent patches to the staged upstream bundle:
    while dragging, cleared on release, swiping mirrored with a
    data-swiping attribute). Behaviour is unchanged; gestures just stop
    re-rendering per move.
+
+4. Markdown attachments (upstream #25, "can't input skill.md via
+   media"): the attachment validator's text-file detector (``vNa``)
+   accepts a file as text only when its MIME type is in ``rNa`` (which
+   does include ``text/markdown``) or its extension is in the ``uNa``
+   map (``{ts, tsx, py}`` only). Android's file/media picker does not
+   know the ``.md`` extension -- its ``MimeTypeMap`` has no ``md``
+   entry -- so a picked ``skill.md`` arrives with an empty or
+   ``application/octet-stream`` MIME type, ``vNa`` returns undefined,
+   and the file falls through every branch (PDF / document / zip /
+   text / video / audio / image) to the "Unsupported file format"
+   error. The native file chooser is not at fault: it hands the picked
+   file to the WebView fine (and the attach input sets no ``accept``
+   filter), and the page reads it through the File API -- the page's
+   own extension map just has no ``md`` entry. The fix adds
+   ``md``/``markdown`` to ``uNa`` so extension-based detection accepts
+   Markdown files even when the picker supplies no usable MIME type.
+   Files are then read as text (1 MB limit) exactly like any other
+   text attachment; nothing else changes.
 
 Safe, idempotent, and resilient to upstream changes. Fail-closed: if a
 patch pattern is not found exactly as expected, patching fails so the
@@ -147,6 +166,42 @@ def _apply_sandbox_patch(content):
     return content
 
 
+# --- Markdown attachments (upstream #25: can't input skill.md) -----------
+#
+# The attachment validator's text-file detector (vNa) accepts a file as
+# text only when its MIME type is in rNa (which does include
+# text/markdown) or its extension is in the uNa map ({ts, tsx, py}).
+# Android's picker supplies no usable MIME type for .md files, so a
+# picked skill.md is rejected as "Unsupported file format". Adding
+# md/markdown to uNa makes extension-based detection accept it.
+# Anchors are the full uNa literal: it must occur exactly once,
+# fail-closed otherwise, and an already-patched bundle is a no-op.
+_SKILL_MD_UNPATCHED = 'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python"}'
+_SKILL_MD_PATCHED = (
+    'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python",'
+    'md:"text/markdown",markdown:"text/markdown"}'
+)
+
+
+def _apply_skill_md_patch(content):
+    """Add md/markdown to the text-file extension map; new content or None."""
+    on_count = content.count(_SKILL_MD_UNPATCHED)
+    off_count = content.count(_SKILL_MD_PATCHED)
+    if on_count == 1 and off_count == 0:
+        content = content.replace(_SKILL_MD_UNPATCHED, _SKILL_MD_PATCHED, 1)
+        print("[web-patch] md/markdown added to text-file extension map (upstream #25)")
+    elif on_count == 0 and off_count >= 1:
+        print("[web-patch] md/markdown already in text-file extension map")
+    else:
+        print(
+            "[web-patch] skill.md pattern ambiguous: "
+            f"unpatched={on_count}, patched={off_count} (expected exactly one of them)",
+            file=sys.stderr,
+        )
+        return None
+    return content
+
+
 # --- Swipe/drag performance (upstream PR #34 PERF_HUNKS) ----------------
 #
 # The swipe/drag gesture hook in the bundle re-renders React on every
@@ -242,6 +297,9 @@ def patch_main(file_path):
     content = _apply_sandbox_patch(content)
     if content is None:
         return False
+    content = _apply_skill_md_patch(content)
+    if content is None:
+        return False
     content = _apply_perf_patch(content)
     if content is None:
         return False
@@ -249,7 +307,7 @@ def patch_main(file_path):
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(content)
 
-    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + swipe/drag PERF)")
+    print("[web-patch] main.js patched (Desktop Mode toggle + sandboxMode off for Default/Auto + md/markdown attachments + swipe/drag PERF)")
     return True
 
 if __name__ == "__main__":
