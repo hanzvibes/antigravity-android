@@ -166,6 +166,77 @@ class TestConversationTurns(unittest.TestCase):
         sched._check_conversation_turns(self.state)
         self.assertEqual(len(self.posts), 1)
 
+    def _rewrite_transcript(self, rec):
+        # Simulate a new conversation reusing this brain path: the
+        # transcript is truncated and step_index restarts from 0.
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+        self._mtime += 1
+        os.utime(self.path, (self._mtime, self._mtime))
+
+    def test_new_conversation_reusing_brain_path_still_notifies(self):
+        # Conversation 1: a full turn, DONE at step 5.
+        self._append_record({"step_index": 0, "type": "USER_INPUT",
+                             "status": "", "tool_calls": [], "content": "tugas pertama"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(self.posts, [])  # first call only initializes
+        self._append_record({"step_index": 5, "type": "PLANNER_RESPONSE",
+                             "status": "DONE", "tool_calls": [],
+                             "content": "Selesai pertama"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 1)
+
+        # New conversation reuses the same brain path. Its USER_INPUT and
+        # intermediate steps all land between ticks, so the watcher only
+        # ever sees the DONE record — at step 2, below conversation 1's
+        # max of 5 — and the path is not in `working`. It must still
+        # notify exactly once.
+        self._rewrite_transcript({"step_index": 2, "type": "PLANNER_RESPONSE",
+                                  "status": "DONE", "tool_calls": [],
+                                  "content": "Selesai kedua"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 2)
+        title, message, tag = self.posts[1]
+        self.assertEqual(title, "Antigravity: Task Complete")
+        self.assertIn("Selesai kedua", message)
+        self.assertEqual(tag, "agy_turn_done")
+
+        # Same step again (mtime bumped, no new step) -> no duplicate.
+        self._mtime += 1
+        os.utime(self.path, (self._mtime, self._mtime))
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 2)
+
+    def test_second_turn_with_restarted_steps_still_notifies_once(self):
+        # Turn 1.
+        self._append_record({"step_index": 0, "type": "USER_INPUT",
+                             "status": "", "tool_calls": [], "content": "tugas satu"})
+        sched._check_conversation_turns(self.state)
+        self._append_record({"step_index": 1, "type": "PLANNER_RESPONSE",
+                             "status": "DONE", "tool_calls": [],
+                             "content": "Selesai satu"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 1)
+
+        # Turn 2 restarts step_index at 0 (below the notified max of 1).
+        # The USER_INPUT is seen this time, then its DONE — must notify.
+        self._append_record({"step_index": 0, "type": "USER_INPUT",
+                             "status": "", "tool_calls": [], "content": "tugas dua"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 1)
+        self._append_record({"step_index": 1, "type": "PLANNER_RESPONSE",
+                             "status": "DONE", "tool_calls": [],
+                             "content": "Selesai dua"})
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 2)
+        self.assertIn("Selesai dua", self.posts[1][1])
+
+        # Same step again -> no duplicate.
+        self._mtime += 1
+        os.utime(self.path, (self._mtime, self._mtime))
+        sched._check_conversation_turns(self.state)
+        self.assertEqual(len(self.posts), 2)
+
     def test_ask_question_notifies_input_needed(self):
         self._append_record({"step_index": 0, "type": "USER_INPUT",
                              "status": "", "tool_calls": [], "content": "lanjut"})
