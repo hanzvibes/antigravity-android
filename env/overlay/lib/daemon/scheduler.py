@@ -124,6 +124,21 @@ def _check_conversation_turns(state):
                 working.add(path)
             continue
 
+        # A step_index below the last notified step for this path means the
+        # transcript was truncated and a new conversation restarted step
+        # counting on the same brain path. The previous conversation's
+        # notified max no longer applies: forget it (and any in-flight
+        # turn) so this conversation's DONE still notifies exactly once.
+        # Without this, a DONE that is the first record seen of the new
+        # conversation — its USER_INPUT landed between ticks — is silently
+        # skipped (notified_steps holds the old max, path is not working).
+        # Strictly-less only: a record repeating the notified step within
+        # the same conversation must NOT reset, or a re-read DONE would
+        # notify twice. Records without a step_index (-1) never reset.
+        if 0 <= step_idx < notified_steps.get(path, -1):
+            notified_steps.pop(path, None)
+            working.discard(path)
+
         if step_type == "USER_INPUT" or (step_type == "PLANNER_RESPONSE" and tool_names and "ask_question" not in tool_names) or step_type == "GENERIC":
             working.add(path)
         elif step_type == "PLANNER_RESPONSE" and status == "DONE":
