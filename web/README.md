@@ -138,6 +138,9 @@ web/
 4. **Отключение desktop-песочницы для пресетов Default/Auto** (upstream #40/#41):
    - Маппер пресетов (`W1a`) — единственное место в бандле, где `sandboxMode` равен `true` (пресеты Default и Auto). На Android встроенная Linux-песочница ядра пытается повторно выполнить `/proc/self/exe` (glibc-лоадер `libloader.so`, см. `RuntimeManager.coreCommand()`) с namespace/seccomp-флагами, которые ядро и SELinux отклоняют с `EINVAL`, и первая команда `run_command` всегда падает с `fork/exec .../libloader.so: invalid argument`.
    - Патчер меняет оба значения на `sandboxMode: false`. Политики автоисполнения команд не трогаются. Патч fail-closed: если сигнатура пресета не найдена ровно один раз, сборка останавливается с ошибкой, а не выпускает сломанный бандл. Проверка: `web/tests/selftest.sh` гарантирует отсутствие `sandboxMode:!0` в сгенерированном бандле, а `web/tests/test_patch_main_sandbox.py` — юнит-тесты патчера.
+5. **Markdown-вложения (upstream #25, "can't input skill.md")**:
+   - Валидатор вложений определяет текстовый файл (`vNa`) по MIME-типу из списка `rNa` (там есть `text/markdown`) либо по расширению из карты `uNa` (`{ts, tsx, py}`). Пикер файлов/медиа на Android не знает расширение `.md` (в `MimeTypeMap` нет такой записи), поэтому выбранный `skill.md` приходит с пустым MIME-типом или `application/octet-stream`, `vNa` возвращает `undefined`, и файл отклоняется с "Unsupported file format".
+   - Патчер добавляет в `uNa` записи `md`/`markdown` → `text/markdown`, поэтому Markdown определяется по расширению даже без MIME-типа. Файл читается как обычный текст (лимит 1 МБ). Патч fail-closed: карта `uNa` должна встретиться ровно один раз. Проверка: `web/tests/test_patch_main_skill_md.py` + `test_patch_main_skill_md.mjs`.
 
 ---
 
