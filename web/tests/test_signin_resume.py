@@ -5,16 +5,19 @@ The reporter was signed in and using the app when it suddenly showed
 "Welcome to Antigravity App / Continue with Google", while the OAuth
 token file was byte-identical before and after and removing the app from
 Recents restored everything without re-signing in. Root cause in the
-vendored web UI: the auth validator `Yy` (LsAuthService) signed the user
-out the moment `getAuthStatus` returned `hasValidAuth:false` with no
-`failureDetails` -- even for a live signed-in session, with zero retries.
-The core returns that ambiguous shape when its own auth checks cannot
-reach Google (reporter's core.log: peopleInfo/profile-picture fetches
-failing on DNS in the minute the welcome screen appeared). The fix,
-applied by web/patch_main.py:
+vendored web UI: the auth validator `zJ` (LsAuthService) signs the user
+out the moment `getAuthStatus` returns `hasValidAuth:false` with no
+`failureDetails` -- even for a live signed-in session, with zero retries:
+the ambiguous shape misses upstream's narrow `generalError` carve-out
+and falls through `Aib -> AJ -> xJ` to SIGN_OUT. The core returns that
+ambiguous shape when its own auth checks cannot reach Google
+(reporter's core.log: peopleInfo/profile-picture fetches failing on DNS
+in the minute the welcome screen appeared). The fix, applied by
+web/patch_main.py:
 
-  - `Yy`: the ambiguous branch retries with the existing backoff, and
-    once retries are spent keeps a live session (boot still signs out).
+  - `zJ`: the ambiguous branch retries with the existing backoff, and
+    once retries are spent keeps a live session (boot still signs out
+    via `Aib`).
   - `checkCurrentAuthStatus()`: retry budget 0 -> 3, so the mid-session
     re-validation (ToS-violation RPC interceptor / tosViolation error
     notifications) no longer signs out on the first bad reply.
@@ -46,15 +49,19 @@ WEB = os.path.join(ROOT, "web")
 
 # New code that must be present in the patched bundle.
 PATCHED_MARKERS = [
-    "auth_status_ambiguous",  # Yy: ambiguous result recorded, session kept
-    "Yy(this,3)",  # checkCurrentAuthStatus retry budget
-    'if(g==="uninitialized")Wy(a,!1)',  # boot still signs out when spent
+    "Qg.AUTH_STATUS_VALIDATION_FAILED",  # zJ: ambiguous result recorded
+    "getAuthStatus: hasValidAuth false without failureDetails; keeping current session",
+    "zJ(this,3)",  # checkCurrentAuthStatus retry budget
+    'if(l==="uninitialized")d(await c(Aib(a,n,k,g)))',  # boot still signs out when spent
 ]
 
-# The old wrong trigger: ambiguous result -> immediate SIGN_OUT.
+# The old wrong trigger: ambiguous result -> immediate SIGN_OUT via Aib.
 OLD_TRIGGER = (
-    '}}else k?.failureDetails?g!=="validatingLogin"&&Zy(a,k):'
-    'g!=="signedOut"&&g!=="validatingLogin"&&Wy(a,!1)'
+    '}else n&&!n.hasValidAuth&&n.failureDetails?.case==="generalError"'
+    '&&n.uiMessage&&xib(n.uiMessage)&&(l==="signedIn"||l==="uninitialized"'
+    '&&k.hasToken&&(!k.isGcpTos||k.projectId))?(l==="uninitialized"&&zib(a,k),'
+    'a.recordError(Qg.AUTH_STATUS_VALIDATION_FAILED,n?.uiMessage))'
+    ':d(await c(Aib(a,n,k,g)))'
 )
 
 

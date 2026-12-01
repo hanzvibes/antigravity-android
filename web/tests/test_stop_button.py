@@ -5,13 +5,15 @@ Tapping Stop while the executor is already dead fails with "Executor is
 not currently running" (server-side text, not in the bundle). The old
 catch only toasted "Failed to stop agent" and cleared nothing, so the
 streamed agent state stayed RUNNING and the UI stayed stuck on
-"Working". The patch (web/patch_main.py, STOP_HUNKS) distinguishes that
-error in both stop handlers:
-  - Us (composer stop button): "Agent already stopped" toast + a
-    requestPageUpdate re-sync through the agent-state provider, so the
-    display can correct itself if the server no longer reports RUNNING;
-    any other error keeps the "Failed to stop agent" toast, no re-sync.
-  - qa (conversation-list item stop): the same toast distinction (it
+"Working". The patch (web/patch_main.py, STOP_HUNKS, re-derived for the
+2.35.2 bundle in PR #24 Slice 2) distinguishes that error in both stop
+handlers:
+  - Jad (composer stop button): "Agent already stopped" toast + a
+    requestPageUpdate re-sync through the agent-state provider (captured
+    at render time from the xK step-handler context), so the display can
+    correct itself if the server no longer reports RUNNING; any other
+    error keeps the "Failed to stop agent" toast, no re-sync.
+  - ea (conversation-list item stop): the same toast distinction (it
     renders outside the conversation's cascade context, so it has no
     provider handle to re-sync with).
 
@@ -19,18 +21,23 @@ Mitigation, not a proven cure: the re-sync only helps if the server's
 stored status is no longer RUNNING (or the server pushes fresh state on
 the stream in response). If the core itself keeps the cascade RUNNING
 after the executor dies, only a core fix clears it — the toast
-correction is the guaranteed part. No force-stop fallback: on a dead
+correction is the guaranteed part. Caveat: on the main path an
+"already canceling" rejection is swallowed inside Iad before it can
+reach the Jad catch, so the toast+resync branch fires for the
+forceStop branch and for dead-executor text; the main-path "already
+canceling" case stays silent. No force-stop fallback: on a dead
 executor there is nothing left to force-stop, and on a live one it
 would kill background tasks the user did not ask to kill.
 
 Checks:
   1. The node runtime test (test_stop_button.mjs) extracts the real
-     patched Us and qa statements from the generated bundle and drives
+     patched Jad and ea statements from the generated bundle and drives
      them in a vm with stubbed RPCs: already-stopped toast + one
      re-sync, gRPC-prefixed error still matches, other errors keep the
      failure toast without re-sync, failed re-sync is logged not
-     re-toasted, starting-conversation path stays local, and the qa
-     handler gets the same toast distinction.
+     re-toasted, starting-conversation path stays local, main-path
+     "already canceling" stays silent (Iad's swallow, modelled in the
+     harness), and the ea handler gets the same toast distinction.
   2. The committed generated/main.js carries the new branch (and still
      carries the old failure toasts for other errors).
   3. Rebuilding in a disposable copy produces the same markers and
@@ -84,16 +91,16 @@ class GeneratedBundleTest(unittest.TestCase):
             bundle = f.read()
         # New branch (both handlers) + re-sync plumbing.
         self.assertEqual(bundle.count("Agent already stopped"), 2)
-        self.assertIn("executor is not currently running", bundle)
+        self.assertEqual(bundle.count("executor is not currently running"), 2)
         self.assertIn("conversation_stop_resync_failed", bundle)
-        self.assertIn("stopStateProvider=Jy().cascadeContext.state.agentStateProvider", bundle)
+        self.assertIn("stopStateProvider=(0,E.useContext)(xK)?.cascadeContext.state.agentStateProvider", bundle)
         self.assertIn("stopStateProvider.requestPageUpdate()", bundle)
         # Old failure toasts stay for other errors.
         self.assertEqual(bundle.count("Failed to stop agent"), 1)
         self.assertEqual(bundle.count("Failed to stop conversation"), 1)
-        # The old un-branched catches are gone.
+        # The old un-branched Jad catch is gone.
         self.assertNotIn(
-            'catch(Zk){od(),Vj("conversation_stop_failed",Zk),en({title:"Failed to stop agent"',
+            '}catch(v){r(),n(Qg.CONVERSATION_STOP_FAILED,v),p({title:"Failed to stop agent",\nmessage:Jo(v),tag:"stop-conversation-error"})}}}finally{q()}},[a,c,d,f,g,h,k,l,m,n,p])',
             bundle,
         )
 
