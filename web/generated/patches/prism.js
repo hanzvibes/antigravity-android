@@ -60,7 +60,16 @@ var DEFAULT_PRISM_CFG = {
    * is proven resolved on-device); 'on' mounts it. The picker bundle
    * reads this via __agPrism.getConfig().picker; setConfig({picker})
    * syncs it with the ag_prism_picker localStorage flag. */
-  picker: 'off'
+  picker: 'off',
+  /* Slice C: context vial + telemetry bar (upstream Ch13
+   * telemetryModule, default 'auto'). The fork default is 'off': the
+   * vial ships DISABLED because its only data source on Android is
+   * the local-estimate fallback (DOM char counts — demo-only, NOT
+   * real quota), so fake quota numbers must not appear unasked.
+   * 'auto' | 'on' mounts bar + vial (see prism-vial/adapter.js);
+   * setConfig({telemetryModule}) syncs it with the ag_prism_vial
+   * localStorage flag. */
+  telemetryModule: 'off'
 };
 
 var PRISM_CONFIG_KEY = 'ag_prism_config';
@@ -217,7 +226,18 @@ function validatePrismConfig(patch) {
   if (patch.picker !== undefined) {
     out.picker = pickOf(patch.picker, 'on|off', state.cfg.picker);
   }
+  /* Slice C: context vial + telemetry bar. Upstream default 'auto';
+   * fork default 'off' (see config.js — local-estimate only). */
+  if (patch.telemetryModule !== undefined) {
+    out.telemetryModule = pickOf(patch.telemetryModule, 'auto|on|off', state.cfg.telemetryModule);
+  }
   return out;
+}
+
+/* Upstream: telemetryModule 'auto' (default) | 'on' | 'off' — the
+ * fork default is 'off' (see config.js). */
+function getTelemetryModule() {
+  return pickOf(state.cfg.telemetryModule, 'auto|on|off', 'off');
 }
 
 /**
@@ -1462,7 +1482,10 @@ function toggleAttr(el, name, on, val) {
  * slices and are deliberately NOT set here. */
 var PRISM_ROOT_ATTRS = [
   'style', 'theme', 'palette', 'light-preset', 'motion', 'perf-mode',
-  'accent', 'corners', 'ambient', 'code-font', 'ligatures', 'ignore-rm'
+  'accent', 'corners', 'ambient', 'code-font', 'ligatures', 'ignore-rm',
+  /* Slice C: the vial bridge reads data-ag-cs-telemetry for its own
+   * off-check (tZ(): telemetry === 'off' idles the bridge). */
+  'telemetry'
 ];
 
 function applyRootAttrs() {
@@ -1482,7 +1505,11 @@ function applyRootAttrs() {
     /* Upstream: 'ambient': String(Number(amb) / 100) -> '0'|'0.35'|'0.7'|'1'. */
     'ambient': String(Number(amb) / 100),
     'code-font': getCodeFont(),
-    'ligatures': isCodeLigaturesEnabled() ? '1' : '0'
+    'ligatures': isCodeLigaturesEnabled() ? '1' : '0',
+    /* Slice C: upstream applyRootAttrs sets data-ag-cs-telemetry to
+     * the telemetryModule mode; the vial bridge idles when it is
+     * 'off' (tZ) and the fallback reads it for its mode. */
+    'telemetry': getTelemetryModule()
   };
   for (var k in map) setAttrIfChanged(html, 'data-ag-cs-' + k, map[k]);
   setAttrIfChanged(html, 'data-ag-prism', PRISM_VERSION);
@@ -1631,6 +1658,7 @@ function installPrism() {
   try { armThemeObserver(); } catch (e) { /* ignore */ }
   state.installed = true;
   notifyPrismPicker();
+  notifyPrismVial();
   return true;
 }
 
@@ -1639,6 +1667,7 @@ function syncPrism() {
   try { injectPrismCss(); } catch (e) { /* ignore */ }
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
   notifyPrismPicker();
+  notifyPrismVial();
   return true;
 }
 
@@ -1653,6 +1682,19 @@ function notifyPrismPicker() {
   try {
     var pk = window.__agPrismPicker;
     if (pk && typeof pk.sync === 'function') pk.sync();
+  } catch (e) { /* ignore */ }
+}
+
+/* Slice C coordination: same shape as the picker. The vial lives in
+ * its own bundle (patches/prism-vial.js), which loads AFTER this one,
+ * so __agPrismVial may not exist yet at install time — the vial
+ * bundle reads the same flag on its own install. Once it exists,
+ * every theme sync re-syncs it (setConfig({telemetryModule}) flows
+ * through here), and theme destroy tears it down with the theme. */
+function notifyPrismVial() {
+  try {
+    var vl = window.__agPrismVial;
+    if (vl && typeof vl.sync === 'function') vl.sync();
   } catch (e) { /* ignore */ }
 }
 
@@ -1686,6 +1728,12 @@ function destroyPrism() {
   try {
     var pk = window.__agPrismPicker;
     if (pk && typeof pk.destroy === 'function') pk.destroy();
+  } catch (e) { /* ignore */ }
+  /* Slice C: the vial reads the same theme attrs + live cfg, so it
+   * goes down with the theme too (re-install re-syncs it). */
+  try {
+    var vl = window.__agPrismVial;
+    if (vl && typeof vl.destroy === 'function') vl.destroy();
   } catch (e) { /* ignore */ }
   state.installed = false;
   state.cssHash = null;

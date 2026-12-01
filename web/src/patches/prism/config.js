@@ -59,7 +59,16 @@ var DEFAULT_PRISM_CFG = {
    * is proven resolved on-device); 'on' mounts it. The picker bundle
    * reads this via __agPrism.getConfig().picker; setConfig({picker})
    * syncs it with the ag_prism_picker localStorage flag. */
-  picker: 'off'
+  picker: 'off',
+  /* Slice C: context vial + telemetry bar (upstream Ch13
+   * telemetryModule, default 'auto'). The fork default is 'off': the
+   * vial ships DISABLED because its only data source on Android is
+   * the local-estimate fallback (DOM char counts — demo-only, NOT
+   * real quota), so fake quota numbers must not appear unasked.
+   * 'auto' | 'on' mounts bar + vial (see prism-vial/adapter.js);
+   * setConfig({telemetryModule}) syncs it with the ag_prism_vial
+   * localStorage flag. */
+  telemetryModule: 'off'
 };
 
 var PRISM_CONFIG_KEY = 'ag_prism_config';

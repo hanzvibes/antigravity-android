@@ -50,6 +50,84 @@ the `picker` flag in the shared slice-A config (`config.js` /
 | `periodic-2d-picker.js` | `vendor/periodic-picker/periodic-2d-picker.js` (35,461 B) | **None — vendored verbatim, unmodified.** Pure DOM controller (0 WebGL2, 0 Canvas, 0 continuous rAF). sha256 (original): `d27ead289b452268…` |
 | `adapter.js`, `public-api.js` | — (no upstream file) | **Fork-side original code**: gating (default OFF), mount/destroy, `touch_model_menu` suspend/resume coordination, `probe().hostContext` (which commit path the bridge resolves to on the live page). |
 
+## What is vendored in this slice (slice C — context vial)
+
+Slice C adds a third vendored directory, `web/src/patches/prism-vial/`
+(own bundle `generated/patches/prism-vial.js`, ~167 KB vendored), plus
+the fork-side `adapter.js` / `public-api.js` in the same directory and
+the `telemetryModule` flag in the shared slice-A config (`config.js` /
+`palette.js` / `loader.js`). It vendors the whole upstream Channel 13
+("Telemetry Bar & Physical Vial", `src/channels/registry.cjs` files
+list, in that order) — vial-core, capsule-skin, pulse-vial-bridge,
+inline-fallback — because the vial attaches INTO the telemetry bar's
+shadow DOM (`#context-card` inside the bar host), so the bar and the
+vial are one module, not two.
+
+| File | Upstream source | Change |
+| --- | --- | --- |
+| `vial-core.js` | `vial-core.js` (74,664 B) | **None — vendored verbatim, unmodified** (only the fork provenance header was added). WebGL2 first with 2D canvas fallback + context-loss swap; 96×220 canvas via `__agVialCore.mountPhysicalWaterVial`. sha256 (original): `ffa11cb4d618d3b9…` |
+| `capsule-skin.js` | `vendor/pulse-dashboard/capsule-skin.js` (4,034 B) | **None — vendored verbatim, unmodified.** Vial palettes; required by `pulse-vial-bridge.js` (its 2nd UMD argument). sha256 (original): `a66c9d8d377f257b…` |
+| `pulse-vial-bridge.js` | `pulse-vial-bridge.js` (30,983 B) | **None — vendored verbatim, unmodified.** Mounts the vial canvas beside the composer (`.surface-composer-card` / `[data-testid="agent-input-box"]`); data priority `agPulseHost.getMetrics` (1,800 ms timeout, retry once on error) → `__agPrismMetricsCall` string bridge (4.5 s timeout) → DOM scrape / local-estimate. sha256 (original): `b43827f50a2c7778…` |
+| `inline-fallback.js` | `vendor/pulse-dashboard/inline-fallback.js` (58,117 B) | **None — vendored verbatim, unmodified.** Exports `__agPrismTelemetry`; mounts the shadow-DOM status bar (`#ag-pulse-status-bar`, `data-ag-prism-fallback="1"`); installs the `__prismFallback` `agPulseHost.getMetrics` bridge + `__agPrismMetricsResolve`/`__agPrismMetricsBridge` backed by its own resolver; local-estimate math (model from trigger aria-label, usedTokens from last 4 message bubbles chars/3.2 + 8,400, clamp 4,200–512,000, maxTokens 512,000). sha256 (original): `2c6b7d1849df9bda…` |
+| `adapter.js`, `public-api.js` | — (no upstream file) | **Fork-side original code**: gating (default OFF), mount order (telemetry bar first, vial bridge second — the vial attaches into the bar's shadow DOM), `probe()` incl. `dataSource` (external vs local-estimate vs none), `getDebugState()` / `getSnapshot()` passthroughs. The upstream mount caller this replaces is `ui-runtime.js` `ensurePulseBridge()` / `syncTelemetry()` (151 KB, NOT vendored). |
+
+## What is NOT included in slice C
+
+- The Node sidecar server `vendor/pulse-dashboard/sidecars/panel/*.mjs`
+  is **not** vendored and **not** fetched: in-page code never sees it
+  upstream either (it is a Node process speaking 127.0.0.1 RPC to the
+  renderer/language-server); the desktop host injects results via
+  `agPulseHost.getMetrics` or `__agPrismMetricsCall`. No `fetch` / XHR /
+  WebSocket / localhost reference exists in any vendored slice-C file.
+- No native metrics bridge is built in this slice: this fork's
+  `web/main.js` contains zero occurrences of `agPulseHost`,
+  `__agPrismMetrics*`, `context-tokens` or `context-percent`, and
+  `bridge.core.js` exposes no usage/quota data, so there is nothing
+  clean for a Java/Kotlin-backed `agPulseHost.getMetrics` to serve
+  without inventing data. The vial therefore runs on the vendored
+  local-estimate fallback (see the data-source note below).
+- The dedicated `__agPrismReducedMotion` guard
+  (`reduced-motion-guard.js`, 5,569 B) is **not** vendored: the bridge
+  reads `data-ag-cs-motion` (slice A) plus `prefers-reduced-motion`
+  directly, which is correct; the guard ships with slice D.
+- `ui-runtime.js` (151,344 B) is still **not** vendored: only its
+  `ensurePulseBridge` / `syncTelemetry` mount sequence is reimplemented
+  in `adapter.js`.
+
+## Slice C data source — read before merging
+
+The vial's numbers on Android are **local-estimate only (demo-only,
+NOT real quota)**: the model comes from the model-trigger aria-label
+(default "Gemini 4") and usedTokens from the last 4 message bubbles
+(chars/3.2 + 8,400, clamped 4,200–512,000, maxTokens 512,000). The
+numbers are fabricated from DOM char counts and must never be
+presented as real context usage or real quota. `probe().dataSource`
+reports `local-estimate` while this is the case, and the vial ships
+DISABLED by default for exactly this reason. If a real host ever
+provides `agPulseHost.getMetrics` (or `__agPrismMetricsCall`), the
+vendored bridge prefers it automatically — external snapshots win
+over local-estimate and are cached in `__agPrismMetricsLast` — with no
+adapter change needed.
+
+## Slice C known gaps (also in the PR body)
+
+- **Local-estimate is the only data source.** See the note above.
+  There is no native metrics bridge, and none can be built cleanly
+  from data the WebView already has (no usage/quota surface exists in
+  `web/main.js` or `bridge.core.js`).
+- **Local-estimate bubble coverage is thin on this fork.** Its bubble
+  scan looks for `[data-testid="planner-response-text"]` (1× in
+  `web/main.js`), `[data-testid="agent-response"]` (0×) and
+  `[data-testid="user-message-bubble"]` (0×); with no bubbles it falls
+  back to the whole conversation-view text. Expect the estimate to
+  move with whatever text the conversation view holds.
+- **WebGL2 in Android WebView unverified.** `vial-core.js` tries
+  WebGL2 first and falls back to the 2D canvas renderer (with a
+  context-loss swap); the 2D path is the guaranteed one. The tablet
+  test should note which renderer is live
+  (`__agPrismVial.getDebugState().rendererMode`).
+- **No device test yet** — see the PR body. No APK built for this PR.
+
 ## What is NOT included in slice B
 
 - The stub `periodic-picker-stub.js` (2,045 B) is **not** vendored: its
@@ -94,15 +172,16 @@ the `picker` flag in the shared slice-A config (`config.js` /
   the picker is active, both handlers are live for that panel — the
   residual risk, named in the PR body.
 
-## Still not included (slices A+B)
+## Still not included (slices A+B+C)
 
 - Prism's absorbed MIT-licensed upstream components (`agy-claude-style`,
   `antigrative-dashboard`, effort slider, `antigravity-chinese` — see
   upstream `NOTICE` §2 / `THIRD_PARTY_NOTICES.md`) are **not** vendored
-  here: slices A+B use only Obsidian Prism's own GPL-3.0 modules above.
+  here: slices A+B+C use only Obsidian Prism's own GPL-3.0 modules above.
 - The Node compiler (`~510 KB` of `.cjs` infra), `ui-runtime.js`
-  (151 KB), the 2D/3D picker, the context vial, and the mascots are not
-  part of this slice; they arrive (or not) with slices B/C/D.
+  (151 KB), the 2D/3D picker (slice B done), the context vial (slice C
+  done), and the mascots are not part of this slice; they arrive (or
+  not) with slices B/C/D.
 
 ## License note (read before merging)
 

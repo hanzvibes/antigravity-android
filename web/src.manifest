@@ -70,6 +70,14 @@ src/patches/prism-picker/periodic-2d-picker.js
 src/patches/prism-picker/adapter.js
 src/patches/prism-picker/public-api.js
 
+bundle iife patches/prism-vial.js
+src/patches/prism-vial/vial-core.js
+src/patches/prism-vial/capsule-skin.js
+src/patches/prism-vial/pulse-vial-bridge.js
+src/patches/prism-vial/inline-fallback.js
+src/patches/prism-vial/adapter.js
+src/patches/prism-vial/public-api.js
+
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js
 src/patches/startup_ready/error-capture.js

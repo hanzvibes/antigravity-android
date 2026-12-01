@@ -140,5 +140,16 @@ function validatePrismConfig(patch) {
   if (patch.picker !== undefined) {
     out.picker = pickOf(patch.picker, 'on|off', state.cfg.picker);
   }
+  /* Slice C: context vial + telemetry bar. Upstream default 'auto';
+   * fork default 'off' (see config.js — local-estimate only). */
+  if (patch.telemetryModule !== undefined) {
+    out.telemetryModule = pickOf(patch.telemetryModule, 'auto|on|off', state.cfg.telemetryModule);
+  }
   return out;
+}
+
+/* Upstream: telemetryModule 'auto' (default) | 'on' | 'off' — the
+ * fork default is 'off' (see config.js). */
+function getTelemetryModule() {
+  return pickOf(state.cfg.telemetryModule, 'auto|on|off', 'off');
 }
