@@ -130,6 +130,7 @@ function installPrism() {
   state.installed = true;
   notifyPrismPicker();
   notifyPrismVial();
+  notifyPrismMascots();
   return true;
 }
 
@@ -139,6 +140,7 @@ function syncPrism() {
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
   notifyPrismPicker();
   notifyPrismVial();
+  notifyPrismMascots();
   return true;
 }
 
@@ -166,6 +168,20 @@ function notifyPrismVial() {
   try {
     var vl = window.__agPrismVial;
     if (vl && typeof vl.sync === 'function') vl.sync();
+  } catch (e) { /* ignore */ }
+}
+
+/* Slice D coordination: same shape as the picker/vial. The mascots
+ * live in their own bundle (patches/prism-mascots.js), which loads
+ * AFTER this one, so __agPrismMascots may not exist yet at install
+ * time — the mascots bundle reads the same flag on its own install.
+ * Once it exists, every theme sync re-syncs it (setConfig({mascot})
+ * flows through here), and theme destroy tears it down with the
+ * theme. */
+function notifyPrismMascots() {
+  try {
+    var mc = window.__agPrismMascots;
+    if (mc && typeof mc.sync === 'function') mc.sync();
   } catch (e) { /* ignore */ }
 }
 
@@ -205,6 +221,12 @@ function destroyPrism() {
   try {
     var vl = window.__agPrismVial;
     if (vl && typeof vl.destroy === 'function') vl.destroy();
+  } catch (e) { /* ignore */ }
+  /* Slice D: the mascots read the same theme attrs + live cfg, so
+   * they go down with the theme too (re-install re-syncs them). */
+  try {
+    var mc = window.__agPrismMascots;
+    if (mc && typeof mc.destroy === 'function') mc.destroy();
   } catch (e) { /* ignore */ }
   state.installed = false;
   state.cssHash = null;

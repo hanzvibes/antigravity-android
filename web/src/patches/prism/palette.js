@@ -145,11 +145,39 @@ function validatePrismConfig(patch) {
   if (patch.telemetryModule !== undefined) {
     out.telemetryModule = pickOf(patch.telemetryModule, 'auto|on|off', state.cfg.telemetryModule);
   }
+  /* Slice D: mascots. Upstream schema.cjs normalizeMascotConfigValue,
+   * mirrored: 'dual' -> 'crab'; presets as-is; 'r:...' custom specs
+   * pass the rig's grammar; anything else is dropped (current value
+   * kept). */
+  if (patch.mascot !== undefined) {
+    var nm = normalizeMascotConfig(patch.mascot);
+    if (nm !== null) out.mascot = nm;
+  }
   return out;
+}
+
+/* Upstream: normalizeMascotConfigValue (src/config/schema.cjs:20-40):
+ * 'dual' normalises to 'crab'; presets as-is; 'r:...' custom specs
+ * must match /^r:(?:([ckdw][0-4](?:,[ckdw][0-4])*)?(\+m)?)$/. */
+function normalizeMascotConfig(raw) {
+  if (typeof raw !== 'string') return null;
+  if (raw === 'dual') return 'crab';
+  if (raw === 'off' || raw === 'crab' || raw === 'minis' || raw === 'quad' || raw === 'quad-minis') return raw;
+  if (raw.indexOf('r:') !== 0 || raw.length <= 2) return null;
+  if (!/^r:(?:([ckdw][0-4](?:,[ckdw][0-4])*)?(\+m)?)$/.exec(raw)) return null;
+  return raw;
 }
 
 /* Upstream: telemetryModule 'auto' (default) | 'on' | 'off' — the
  * fork default is 'off' (see config.js). */
 function getTelemetryModule() {
   return pickOf(state.cfg.telemetryModule, 'auto|on|off', 'off');
+}
+
+/* Upstream: mascot 'crab' (default) | 'minis' | 'quad' |
+ * 'quad-minis' | 'dual' | 'off' — the fork default is 'crab'
+ * (see config.js). */
+function getMascot() {
+  var v = normalizeMascotConfig(state.cfg.mascot);
+  return v === null ? 'crab' : v;
 }

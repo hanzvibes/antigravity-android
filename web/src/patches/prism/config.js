@@ -68,7 +68,18 @@ var DEFAULT_PRISM_CFG = {
    * 'auto' | 'on' mounts bar + vial (see prism-vial/adapter.js);
    * setConfig({telemetryModule}) syncs it with the ag_prism_vial
    * localStorage flag. */
-  telemetryModule: 'off'
+  telemetryModule: 'off',
+  /* Slice D: mascots (upstream Ch10 mascot, default 'crab').
+   * Unlike the picker (touch_model_menu collision) and the vial
+   * (fake quota), the mascots ship ENABLED: they collide with
+   * nothing, fabricate nothing, and their perf guards hold
+   * (heartbeat pauses when hidden/blurred/dozing/reduced-motion,
+   * VRAM reclaim on hide, DPR cap 2). 'crab' | 'minis' | 'quad' |
+   * 'quad-minis' | 'dual' (= 'crab') | 'off' | 'r:...' custom spec
+   * (see prism-mascots/adapter.js); setConfig({mascot}) syncs it
+   * with the ag_prism_mascot localStorage flag. The octopath tavern
+   * stage stays OUT of this slice (WebGL2-only, no 2D fallback). */
+  mascot: 'crab'
 };
 
 var PRISM_CONFIG_KEY = 'ag_prism_config';
