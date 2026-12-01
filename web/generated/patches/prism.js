@@ -69,7 +69,18 @@ var DEFAULT_PRISM_CFG = {
    * 'auto' | 'on' mounts bar + vial (see prism-vial/adapter.js);
    * setConfig({telemetryModule}) syncs it with the ag_prism_vial
    * localStorage flag. */
-  telemetryModule: 'off'
+  telemetryModule: 'off',
+  /* Slice D: mascots (upstream Ch10 mascot, default 'crab').
+   * Unlike the picker (touch_model_menu collision) and the vial
+   * (fake quota), the mascots ship ENABLED: they collide with
+   * nothing, fabricate nothing, and their perf guards hold
+   * (heartbeat pauses when hidden/blurred/dozing/reduced-motion,
+   * VRAM reclaim on hide, DPR cap 2). 'crab' | 'minis' | 'quad' |
+   * 'quad-minis' | 'dual' (= 'crab') | 'off' | 'r:...' custom spec
+   * (see prism-mascots/adapter.js); setConfig({mascot}) syncs it
+   * with the ag_prism_mascot localStorage flag. The octopath tavern
+   * stage stays OUT of this slice (WebGL2-only, no 2D fallback). */
+  mascot: 'crab'
 };
 
 var PRISM_CONFIG_KEY = 'ag_prism_config';
@@ -231,13 +242,41 @@ function validatePrismConfig(patch) {
   if (patch.telemetryModule !== undefined) {
     out.telemetryModule = pickOf(patch.telemetryModule, 'auto|on|off', state.cfg.telemetryModule);
   }
+  /* Slice D: mascots. Upstream schema.cjs normalizeMascotConfigValue,
+   * mirrored: 'dual' -> 'crab'; presets as-is; 'r:...' custom specs
+   * pass the rig's grammar; anything else is dropped (current value
+   * kept). */
+  if (patch.mascot !== undefined) {
+    var nm = normalizeMascotConfig(patch.mascot);
+    if (nm !== null) out.mascot = nm;
+  }
   return out;
+}
+
+/* Upstream: normalizeMascotConfigValue (src/config/schema.cjs:20-40):
+ * 'dual' normalises to 'crab'; presets as-is; 'r:...' custom specs
+ * must match /^r:(?:([ckdw][0-4](?:,[ckdw][0-4])*)?(\+m)?)$/. */
+function normalizeMascotConfig(raw) {
+  if (typeof raw !== 'string') return null;
+  if (raw === 'dual') return 'crab';
+  if (raw === 'off' || raw === 'crab' || raw === 'minis' || raw === 'quad' || raw === 'quad-minis') return raw;
+  if (raw.indexOf('r:') !== 0 || raw.length <= 2) return null;
+  if (!/^r:(?:([ckdw][0-4](?:,[ckdw][0-4])*)?(\+m)?)$/.exec(raw)) return null;
+  return raw;
 }
 
 /* Upstream: telemetryModule 'auto' (default) | 'on' | 'off' — the
  * fork default is 'off' (see config.js). */
 function getTelemetryModule() {
   return pickOf(state.cfg.telemetryModule, 'auto|on|off', 'off');
+}
+
+/* Upstream: mascot 'crab' (default) | 'minis' | 'quad' |
+ * 'quad-minis' | 'dual' | 'off' — the fork default is 'crab'
+ * (see config.js). */
+function getMascot() {
+  var v = normalizeMascotConfig(state.cfg.mascot);
+  return v === null ? 'crab' : v;
 }
 
 /**
@@ -1659,6 +1698,7 @@ function installPrism() {
   state.installed = true;
   notifyPrismPicker();
   notifyPrismVial();
+  notifyPrismMascots();
   return true;
 }
 
@@ -1668,6 +1708,7 @@ function syncPrism() {
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
   notifyPrismPicker();
   notifyPrismVial();
+  notifyPrismMascots();
   return true;
 }
 
@@ -1695,6 +1736,20 @@ function notifyPrismVial() {
   try {
     var vl = window.__agPrismVial;
     if (vl && typeof vl.sync === 'function') vl.sync();
+  } catch (e) { /* ignore */ }
+}
+
+/* Slice D coordination: same shape as the picker/vial. The mascots
+ * live in their own bundle (patches/prism-mascots.js), which loads
+ * AFTER this one, so __agPrismMascots may not exist yet at install
+ * time — the mascots bundle reads the same flag on its own install.
+ * Once it exists, every theme sync re-syncs it (setConfig({mascot})
+ * flows through here), and theme destroy tears it down with the
+ * theme. */
+function notifyPrismMascots() {
+  try {
+    var mc = window.__agPrismMascots;
+    if (mc && typeof mc.sync === 'function') mc.sync();
   } catch (e) { /* ignore */ }
 }
 
@@ -1734,6 +1789,12 @@ function destroyPrism() {
   try {
     var vl = window.__agPrismVial;
     if (vl && typeof vl.destroy === 'function') vl.destroy();
+  } catch (e) { /* ignore */ }
+  /* Slice D: the mascots read the same theme attrs + live cfg, so
+   * they go down with the theme too (re-install re-syncs them). */
+  try {
+    var mc = window.__agPrismMascots;
+    if (mc && typeof mc.destroy === 'function') mc.destroy();
   } catch (e) { /* ignore */ }
   state.installed = false;
   state.cssHash = null;

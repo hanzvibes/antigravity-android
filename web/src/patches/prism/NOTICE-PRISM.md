@@ -90,6 +90,81 @@ vial are one module, not two.
   (`reduced-motion-guard.js`, 5,569 B) is **not** vendored: the bridge
   reads `data-ag-cs-motion` (slice A) plus `prefers-reduced-motion`
   directly, which is correct; the guard ships with slice D.
+
+## What is vendored in this slice (slice D — mascots)
+
+Slice D adds a fourth vendored directory,
+`web/src/patches/prism-mascots/` (own bundle
+`generated/patches/prism-mascots.js`, ~274 KB vendored), plus the
+fork-side `adapter.js` / `public-api.js` in the same directory and
+the `mascot` flag in the shared slice-A config (`config.js` /
+`palette.js` / `loader.js`). It vendors the whole upstream Channel
+10 ("Dual Mascot Rig", `src/channels/registry.cjs` files list, in
+that order) — hop transition, dual rig — with the reduced-motion
+guard first (the Ch1 part both the rig and the hop module read).
+This completes all four slices of the Prism port.
+
+| File | Upstream source | Change |
+| --- | --- | --- |
+| `reduced-motion-guard.js` | `src/runtime/reduced-motion-guard.js` (5,569 B) | **None — vendored verbatim, unmodified** (only the fork provenance header was added). Priority `data-ag-cs-motion=off` → `data-ag-cs-ignore-rm=1` → `prefers-reduced-motion`; installs `window.__agPrismReducedMotion` / `__agPrismApplyIgnoreReducedMotion` / `__agPrismReducedMotionGuard`; dispatches `ag-prism-rm-change`. The slice-C vial bridge reads `W.__agPrismReducedMotion?.()` first, so it now goes through this guard too. sha256 (original): `3eac5a052c5b9e4c…` |
+| `mascot-hop-transition.js` | `src/runtime/mascot-hop-transition.js` (40,768 B) | **None — vendored verbatim, unmodified.** CSS keyframes only, no canvas/rAF; hop states dive-out\|pop-in\|hop-up\|gravity-land × full\|subtle (140–380 ms); subtle = the reduced-motion variant; injects its own `<style id="ag-prism-mascot-hop-style">`. sha256 (original): `e1aa6a65089724b1…` |
+| `dual-mascot-rig.js` | `dual-mascot-rig.js` (227,883 B) | **None — vendored verbatim, unmodified.** 2D canvas only; pixel art inline string grids (PX=3, palettes hardcoded); main 96×84 CSS, minis 40×32, DPR cap 2 (1 in perf mode); `setInterval` heartbeat 100 ms (DOZE 400 ms), rAF only for resize flush; frame-key dedup; VRAM reclaim on hidden/park/host-sleep/detached (`canvas.width=0`, re-mount on wake); perf gates (perf-mode performance\|eco, win-blur, chat mode, picker-open+perf); heartbeat pauses when hidden/blurred/dozing/reduced-motion. Exports `__agDualMascotRig` / `__agPrismMascotArt`; mount entry `mountDualMascotStage(hostEl, { mascot, reducedMotion })` returning `{ setState, notify, dispose, syncPowerState, getDebugState, ... }`. sha256 (original): `9bddc7a044c07881…` |
+| `adapter.js`, `public-api.js` | — (no upstream file) | **Fork-side original code**: gating (default ON, upstream preset `'crab'`), mount (composer anchor `[data-testid="agent-input-box"]`, takeover hop), the fork-side stage CSS (adapted from upstream `style.css:337, 540-550` — the trimmed slice-A theme CSS does not carry the crab rules), `probe()` incl. heartbeat/VRAM state from the rig's own `getDebugState().perf`. The upstream mount caller this replaces is `ui-runtime.js` `syncCrab()` (151 KB, NOT vendored). |
+
+## What is NOT included in slice D
+
+- The octopath tavern stage `vendor/clawd-mascot/octopath-stage-webgl.js`
+  (83,926 B) + `tavern-atlas-data.js` (236,452 B inline atlas) are
+  **not** vendored: WebGL2-ONLY with no 2D fallback and no internal
+  rAF (caller-driven render), and Android WebView WebGL2 is still
+  unverified. Gate any future inclusion behind `isSupported()` and
+  do not vendor the 236 KB atlas until a device proves WebGL2 works.
+  No reference from `dual-mascot-rig.js` to the octopath stage exists
+  upstream, so the rig works without it. Note
+  `vendor/clawd-mascot/*` is upstream Ch9 (settings), NOT Ch10 — it
+  must not be vendored as part of the rig.
+- The vertical roof hop (`hop-up` / `gravity-land` for the queued
+  composer) is **not** wired: it needs the queued-composer roof
+  height upstream tracks, which the fork has no equivalent of — the
+  stage hops between the composer and takeover anchors only.
+- Upstream `syncCrab` inputs the fork has no equivalent of are **not**
+  wired: streaming / streamTier / hasError / orchestrator /
+  yieldMode / popover widths / camp — the rig runs on its own timers
+  (idle patrol, doze, theater duets, pointer activity). The mascots
+  therefore do NOT react to stream start/stop or effort-tier changes.
+  Composer pointerdown notifies the rig (`'activity'`) so a tap wakes
+  a dozing mascot. The crystal rim light (`rig.setRimLight`) is not
+  wired either — the rim canvas is slice A's unmounted companion
+  module.
+- `data-ag-prism-mode` is never set by the fork, so the rig's
+  host-sleep gate (`data-ag-prism-mode='chat'`) is dormant; likewise
+  `data-ag-cs-win-blur` is never set, so win-blur gating falls back
+  to the rig's own window blur listener + `document.hidden`.
+- `ui-runtime.js` (151,344 B) is still **not** vendored: only its
+  `syncCrab` mount sequence (stage creation, anchor commit, hop
+  transfer, rig mount) is reimplemented in `adapter.js`.
+
+## Slice D known gaps (also in the PR body)
+
+- **Ships ENABLED by default** (upstream preset `'crab'`) — the
+  design-doc default, and unlike the picker (collision) and the vial
+  (fake quota) there is no reason to ship dark: no collision, no
+  fabricated data, perf guards hold. Off-ramps:
+  `__agPrismMascots.setEnabled(false)`,
+  `localStorage.setItem('ag_prism_mascot', 'false')` + reload, or
+  `__agPrism.setConfig({ mascot: 'off' })`. The stage sits above the
+  composer (84 px tall, overlapping the bottom of the conversation
+  view) — that is the feature, not a bug, but confirm on the tablet
+  that it does not cover anything the user needs to read.
+- **WebGL2 in Android WebView unverified.** The rig is 2D-canvas-only
+  so it does not need WebGL2 — but the deferred octopath stage does,
+  and the vial (slice C) also tries WebGL2 first. The tablet test
+  should note the renderer only for the vial
+  (`__agPrismVial.getDebugState().rendererMode`).
+- **No stream/effort reactivity.** See "not wired" above: mascots
+  idle/patrol/doze on their own timers and do not react to stream
+  start/stop, errors, or effort-tier changes.
+- **No device test yet** — see the PR body. No APK built for this PR.
 - `ui-runtime.js` (151,344 B) is still **not** vendored: only its
   `ensurePulseBridge` / `syncTelemetry` mount sequence is reimplemented
   in `adapter.js`.
@@ -172,16 +247,15 @@ adapter change needed.
   the picker is active, both handlers are live for that panel — the
   residual risk, named in the PR body.
 
-## Still not included (slices A+B+C)
+## Still not included (slices A+B+C+D — all four slices done)
 
 - Prism's absorbed MIT-licensed upstream components (`agy-claude-style`,
   `antigrative-dashboard`, effort slider, `antigravity-chinese` — see
   upstream `NOTICE` §2 / `THIRD_PARTY_NOTICES.md`) are **not** vendored
-  here: slices A+B+C use only Obsidian Prism's own GPL-3.0 modules above.
-- The Node compiler (`~510 KB` of `.cjs` infra), `ui-runtime.js`
-  (151 KB), the 2D/3D picker (slice B done), the context vial (slice C
-  done), and the mascots are not part of this slice; they arrive (or
-  not) with slices B/C/D.
+  here: slices A+B+C+D use only Obsidian Prism's own GPL-3.0 modules above.
+- The Node compiler (`~510 KB` of `.cjs` infra) and `ui-runtime.js`
+  (151 KB) are **not** vendored: each slice reimplements only the mount
+  sequence it needs in its own fork-side adapter.
 
 ## License note (read before merging)
 

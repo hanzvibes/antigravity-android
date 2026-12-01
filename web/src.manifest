@@ -78,6 +78,13 @@ src/patches/prism-vial/inline-fallback.js
 src/patches/prism-vial/adapter.js
 src/patches/prism-vial/public-api.js
 
+bundle iife patches/prism-mascots.js
+src/patches/prism-mascots/reduced-motion-guard.js
+src/patches/prism-mascots/mascot-hop-transition.js
+src/patches/prism-mascots/dual-mascot-rig.js
+src/patches/prism-mascots/adapter.js
+src/patches/prism-mascots/public-api.js
+
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js
 src/patches/startup_ready/error-capture.js

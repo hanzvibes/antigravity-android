@@ -64,7 +64,7 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> prism.js -> prism-picker.js -> prism-vial.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> prism.js -> prism-picker.js -> prism-vial.js -> prism-mascots.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
 
       bridge.cache.js was removed: main.js never referenced window.__agCache,
       and the fetch interceptor is an unnecessary failure surface. core's fetch
@@ -90,6 +90,12 @@
          and its only data source on Android is the local-estimate
          fallback (DOM char counts — demo-only, NOT real quota). -->
     <script src="./generated/patches/prism-vial.js"></script>
+    <!-- Obsidian Prism mascots (slice D): reads the data-ag-cs-*
+         attributes slice A sets; ENABLED by default (ag_prism_mascot,
+         upstream preset 'crab') — no collision and no fake data, and
+         the heartbeat pauses when hidden/blurred/dozing/reduced-
+         motion. The octopath tavern stage is deferred (WebGL2-only). -->
+    <script src="./generated/patches/prism-mascots.js"></script>
     <script src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>
