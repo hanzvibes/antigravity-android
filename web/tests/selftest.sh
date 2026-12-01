@@ -60,3 +60,4 @@ python3 "$ROOT/web/tests/test_prism_theme.py"
 
 echo "web build selftest: OK"
 python3 "$ROOT/web/tests/test_prism_picker.py"
+python3 "$ROOT/web/tests/test_prism_vial.py"

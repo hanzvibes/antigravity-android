@@ -129,6 +129,7 @@ function installPrism() {
   try { armThemeObserver(); } catch (e) { /* ignore */ }
   state.installed = true;
   notifyPrismPicker();
+  notifyPrismVial();
   return true;
 }
 
@@ -137,6 +138,7 @@ function syncPrism() {
   try { injectPrismCss(); } catch (e) { /* ignore */ }
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
   notifyPrismPicker();
+  notifyPrismVial();
   return true;
 }
 
@@ -151,6 +153,19 @@ function notifyPrismPicker() {
   try {
     var pk = window.__agPrismPicker;
     if (pk && typeof pk.sync === 'function') pk.sync();
+  } catch (e) { /* ignore */ }
+}
+
+/* Slice C coordination: same shape as the picker. The vial lives in
+ * its own bundle (patches/prism-vial.js), which loads AFTER this one,
+ * so __agPrismVial may not exist yet at install time — the vial
+ * bundle reads the same flag on its own install. Once it exists,
+ * every theme sync re-syncs it (setConfig({telemetryModule}) flows
+ * through here), and theme destroy tears it down with the theme. */
+function notifyPrismVial() {
+  try {
+    var vl = window.__agPrismVial;
+    if (vl && typeof vl.sync === 'function') vl.sync();
   } catch (e) { /* ignore */ }
 }
 
@@ -184,6 +199,12 @@ function destroyPrism() {
   try {
     var pk = window.__agPrismPicker;
     if (pk && typeof pk.destroy === 'function') pk.destroy();
+  } catch (e) { /* ignore */ }
+  /* Slice C: the vial reads the same theme attrs + live cfg, so it
+   * goes down with the theme too (re-install re-syncs it). */
+  try {
+    var vl = window.__agPrismVial;
+    if (vl && typeof vl.destroy === 'function') vl.destroy();
   } catch (e) { /* ignore */ }
   state.installed = false;
   state.cssHash = null;

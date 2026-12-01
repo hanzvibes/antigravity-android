@@ -47,7 +47,10 @@ function toggleAttr(el, name, on, val) {
  * slices and are deliberately NOT set here. */
 var PRISM_ROOT_ATTRS = [
   'style', 'theme', 'palette', 'light-preset', 'motion', 'perf-mode',
-  'accent', 'corners', 'ambient', 'code-font', 'ligatures', 'ignore-rm'
+  'accent', 'corners', 'ambient', 'code-font', 'ligatures', 'ignore-rm',
+  /* Slice C: the vial bridge reads data-ag-cs-telemetry for its own
+   * off-check (tZ(): telemetry === 'off' idles the bridge). */
+  'telemetry'
 ];
 
 function applyRootAttrs() {
@@ -67,7 +70,11 @@ function applyRootAttrs() {
     /* Upstream: 'ambient': String(Number(amb) / 100) -> '0'|'0.35'|'0.7'|'1'. */
     'ambient': String(Number(amb) / 100),
     'code-font': getCodeFont(),
-    'ligatures': isCodeLigaturesEnabled() ? '1' : '0'
+    'ligatures': isCodeLigaturesEnabled() ? '1' : '0',
+    /* Slice C: upstream applyRootAttrs sets data-ag-cs-telemetry to
+     * the telemetryModule mode; the vial bridge idles when it is
+     * 'off' (tZ) and the fallback reads it for its mode. */
+    'telemetry': getTelemetryModule()
   };
   for (var k in map) setAttrIfChanged(html, 'data-ag-cs-' + k, map[k]);
   setAttrIfChanged(html, 'data-ag-prism', PRISM_VERSION);
