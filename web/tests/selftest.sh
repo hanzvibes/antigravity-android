@@ -56,5 +56,6 @@ python3 "$ROOT/web/tests/test_theme_sync_touch_menu.py"
 python3 "$ROOT/web/tests/test_startup_ready.py"
 python3 "$ROOT/web/tests/test_core_polish.py"
 python3 "$ROOT/web/tests/test_stop_button.py"
+python3 "$ROOT/web/tests/test_prism_theme.py"
 
 echo "web build selftest: OK"
