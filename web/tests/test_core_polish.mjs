@@ -66,7 +66,11 @@ function makeSandbox() {
     location: { search: '' },
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
     dispatchEvent: (ev) => { dispatched.push(ev && ev.type); return true; },
-    fetch: () => Promise.resolve({}),
+    // NOTE (refresh #42): the stub must return a real streaming Response,
+    // not a bodiless `{}`. The merged resume-stream-recovery.js calls
+    // cleanup() when a streaming RPC's response has no readable body
+    // (#42's leak fix), so a bodiless stub would register no stream.
+    fetch: () => Promise.resolve(new Response(new ReadableStream({ pull() {} }))),
     setTimeout,
     clearTimeout,
     setInterval,
