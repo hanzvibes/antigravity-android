@@ -40,13 +40,19 @@ W1A_UNPATCHED = (
 
 
 def _run_patch_main(content):
+    # Minimal fixture: contains no PERF / sign-in / stop anchors, so the
+    # §3.2 guard would fail it by design. These tests exercise the
+    # sandbox (+ skill.md interaction + desktop-marker) steps of the
+    # pipeline, not the guard -- the guard itself is covered by the
+    # guard test in test_perf_patch.py and by the CLI/build tests on
+    # the real bundle. The build always uses the default (enforced).
     with tempfile.NamedTemporaryFile(
         "w", suffix=".js", delete=False, encoding="utf-8"
     ) as f:
         f.write(content)
         path = f.name
     try:
-        ok = patch_main.patch_main(path)
+        ok = patch_main.patch_main(path, enforce_required=False)
         with open(path, encoding="utf-8") as f:
             return ok, f.read()
     finally:
