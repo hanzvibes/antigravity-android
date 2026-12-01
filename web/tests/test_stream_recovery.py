@@ -53,6 +53,11 @@ GENERATED_MARKERS = [
     "isAborted",  # fetch-rewrite.js: aborted fetches are not retried
     "/jetski.",  # new RPC marker
     "FakeNotification",  # online-and-notifications.js
+    "cleanup",  # #42 merge: idempotent stream cleanup (leak fix)
+    "resolveInterrupter",  # #42 merge: resolve pending read with done:true
+    "indexOf('exa.') === 0",  # #42 merge: bare exa./jetski. prefix match
+    "delay === 1000",  # fork extra: 1000ms -> 40ms fast-forward after resume
+    "new Event('online')",  # fork extra: online/focus dispatch on recovery
 ]
 
 
@@ -98,6 +103,21 @@ class NodeRuntimeTest(unittest.TestCase):
     def test_node_runtime(self):
         proc = subprocess.run(
             ["node", os.path.join(WEB, "tests", "test_stream_recovery.mjs")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            "node test failed:\n%s\n%s" % (proc.stdout, proc.stderr),
+        )
+
+    def test_node_runtime_upstream_suite(self):
+        # Upstream #42's test_stream_recovery.js (extended with fork-extra
+        # cases: 1000->40ms fast-forward, online/focus dispatch, non-stream
+        # cleanup). Loads generated/bridge.core.js in a vm sandbox.
+        proc = subprocess.run(
+            ["node", os.path.join(WEB, "tests", "test_stream_recovery.js")],
             capture_output=True,
             text=True,
         )

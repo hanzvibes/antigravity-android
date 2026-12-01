@@ -20,12 +20,19 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 JETBOX = os.path.join(ROOT, "web", "jetbox.css")
 
 # Palette values that must NOT change (Okaidia dark / Prism-default light).
+# NOTE (refresh #42, 2026-12-02): upstream darkened the LIGHT-theme greens
+# #690 -> #5c8a00 for diff-insert readability (inserted/string/attr-name/
+# builtin only); the dark Okaidia palette is untouched. The light guard
+# below tracks the new upstream value.
 PALETTE_GUARDS = [
     "--syntax-keyword: #66d9ef;",  # dark okaidia
     "--syntax-string: #a6e22e;",
     "--syntax-function: #e6db74;",
     "--syntax-keyword: #07a;",  # light prism default
-    "--syntax-string: #690;",
+    "--syntax-string: #5c8a00;",  # was #690 before #42
+    "--syntax-inserted: #5c8a00;",  # was #690 before #42
+    "--syntax-attr-name: #5c8a00;",  # was #690 before #42
+    "--syntax-builtin: #5c8a00;",  # was #690 before #42
     "--syntax-function: #dd4a68;",
 ]
 

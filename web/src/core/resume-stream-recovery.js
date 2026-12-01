@@ -2,6 +2,15 @@
  * core/resume-stream-recovery.js - Recover ConnectRPC streaming calls
  * (StreamAgentStateUpdates, JetboxSubscribeToState, etc.) after Android
  * WebViewLifecycle.pause() calls webView.pauseTimers().
+ *
+ * Merged 2026-12-02 (refresh #42): fork base (PR #4) + upstream #42's
+ * hardening. Fork extras kept: 1000ms -> 40ms fast-forward, online/focus
+ * dispatch on recovery, origAddEventListener/origSetTimeout/
+ * origClearTimeout (bypass the offline-swallow wrapper in
+ * online-and-notifications.js). Taken from #42: cleanup(),
+ * resolveInterrupter(), bare exa./jetski. prefix matching, rejection-safe
+ * realReader.cancel(), readPromise.catch() on the losing read, pull()
+ * cancels realReader before closing, no entry added when already aborted.
  */
 var activeStreamClosers = new Set();
 var lastResumeTs = 0;
@@ -31,7 +40,9 @@ function triggerStreamRecovery(reason, force) {
     }
     lastResumeTs = now;
     if (activeStreamClosers.size > 0) {
-      console.log('[AGY bridge.core] ' + reason + ': rotating ' + activeStreamClosers.size + ' active stream(s)');
+      try {
+        console.log('[AGY bridge.core] ' + reason + ': rotating ' + activeStreamClosers.size + ' active stream(s)');
+      } catch (e) {}
       var entries = Array.from(activeStreamClosers);
       entries.forEach(function (entry) {
         if (entry && entry.openedAt <= now) {
@@ -77,7 +88,9 @@ try {
 function isStreamingRpc(pathOrUrl) {
   if (!pathOrUrl) return false;
   var s = String(pathOrUrl);
-  return (s.indexOf('/exa.') !== -1 || s.indexOf('/jetski.') !== -1 || s.indexOf('Service/') !== -1)
+  return (s.indexOf('/exa.') !== -1 || s.indexOf('exa.') === 0
+      || s.indexOf('/jetski.') !== -1 || s.indexOf('jetski.') === 0
+      || s.indexOf('Service/') !== -1)
       && (s.indexOf('Stream') !== -1 || s.indexOf('Subscribe') !== -1);
 }
 
@@ -90,51 +103,62 @@ function isLoopbackRpcUrl(url) {
 function wrapStreamingFetch(origFetch, url, opts) {
   var callerSignal = (opts && opts.signal) || (url && typeof url === 'object' && url.signal) || null;
   var streamCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  var rejectPendingRead = null;
+  var resolvePendingRead = null;
   var closedByResume = false;
   var realReader = null;
+  var cleanedUp = false;
   var entry = {
     openedAt: Date.now(),
     close: closeOnResume
   };
 
-  function onCallerAbort() {
+  function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
     activeStreamClosers.delete(entry);
+    if (callerSignal && typeof callerSignal.removeEventListener === 'function') {
+      try { callerSignal.removeEventListener('abort', onCallerAbort); } catch (e) {}
+    }
+  }
+
+  function resolveInterrupter() {
+    if (resolvePendingRead) {
+      var resolve = resolvePendingRead;
+      resolvePendingRead = null;
+      try { resolve({ done: true, value: undefined }); } catch (e) {}
+    }
+  }
+
+  function onCallerAbort() {
+    cleanup();
     if (streamCtrl) {
       try { streamCtrl.abort(callerSignal && callerSignal.reason); } catch (e) {}
     }
-    if (rejectPendingRead) {
-      var r = rejectPendingRead;
-      rejectPendingRead = null;
-      try { r({ done: true, value: undefined }); } catch (e) {}
-    }
+    resolveInterrupter();
   }
 
   function closeOnResume() {
     closedByResume = true;
-    activeStreamClosers.delete(entry);
-    if (rejectPendingRead) {
-      var r = rejectPendingRead;
-      rejectPendingRead = null;
-      try { r({ done: true, value: undefined }); } catch (e) {}
-    }
+    cleanup();
+    resolveInterrupter();
     if (realReader) {
-      try { realReader.cancel('agy:host-resume'); } catch (e) {}
+      try {
+        Promise.resolve(realReader.cancel('agy:host-resume')).catch(function () {});
+      } catch (e) {}
     }
     if (streamCtrl) {
       try { streamCtrl.abort(); } catch (e) {}
     }
   }
 
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      onCallerAbort();
-    } else if (callerSignal.addEventListener) {
+  if (callerSignal && callerSignal.aborted) {
+    onCallerAbort();
+  } else {
+    if (callerSignal && typeof callerSignal.addEventListener === 'function') {
       callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
+    activeStreamClosers.add(entry);
   }
-
-  activeStreamClosers.add(entry);
 
   var fetchOpts = {};
   if (opts) {
@@ -148,6 +172,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   return origFetch(url, fetchOpts).then(function (response) {
     if (!response || !response.body || typeof response.body.getReader !== 'function' || typeof ReadableStream === 'undefined') {
+      cleanup();
       return response;
     }
     var realBody = response.body;
@@ -157,23 +182,32 @@ function wrapStreamingFetch(origFetch, url, opts) {
       },
       pull: function (controller) {
         if (closedByResume) {
+          if (realReader) {
+            try {
+              Promise.resolve(realReader.cancel('agy:host-resume')).catch(function () {});
+            } catch (e) {}
+          }
+          cleanup();
           controller.close();
           return Promise.resolve();
         }
+        var readPromise = realReader.read();
+        // Suppress unhandled rejection if resolveInterrupter wins the race first.
+        readPromise.catch(function () {});
         var resumeInterrupter = new Promise(function (resolve) {
-          rejectPendingRead = resolve;
+          resolvePendingRead = resolve;
         });
-        return Promise.race([realReader.read(), resumeInterrupter]).then(function (res) {
-          rejectPendingRead = null;
+        return Promise.race([readPromise, resumeInterrupter]).then(function (res) {
+          resolvePendingRead = null;
           if (!res || res.done || closedByResume) {
-            activeStreamClosers.delete(entry);
+            cleanup();
             controller.close();
           } else {
             controller.enqueue(res.value);
           }
         }).catch(function (err) {
-          rejectPendingRead = null;
-          activeStreamClosers.delete(entry);
+          resolvePendingRead = null;
+          cleanup();
           if (closedByResume) {
             controller.close();
           } else {
@@ -182,8 +216,8 @@ function wrapStreamingFetch(origFetch, url, opts) {
         });
       },
       cancel: function (reason) {
-        rejectPendingRead = null;
-        activeStreamClosers.delete(entry);
+        resolvePendingRead = null;
+        cleanup();
         if (realReader) {
           try { return realReader.cancel(reason); } catch (e) {}
         }
@@ -206,7 +240,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
       return response;
     }
   }).catch(function (err) {
-    activeStreamClosers.delete(entry);
+    cleanup();
     throw err;
   });
 }

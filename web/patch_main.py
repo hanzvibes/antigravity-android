@@ -109,8 +109,13 @@ def _apply_desktop_mode_patch(content):
 
     # 1. State hook injection pattern in Appearance component:
     # Matches: var C=g!==3,D=g!==2,E=F=>G=>{F===t&&v(G)}; or legacy var B=f!==3,C=f!==2,D=E=>G=>{E===r&&u(G)};
+    # or 2.33.0+: B=b!==3;var E=b!==2; (#42 fallback — the live path on the
+    # 2.35.2 bundle: the primary comma-separated shape no longer occurs).
     hook_pattern = re.compile(r'(var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==3,\s*[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==2,\s*[A-Za-z0-9_$]+=[A-Za-z0-9_$]+=>\s*[A-Za-z0-9_$]+=>\{.*?\};)')
     hook_match = hook_pattern.search(content)
+    if not hook_match:
+        hook_pattern = re.compile(r'([A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==3;\s*var\s+[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==2;)')
+        hook_match = hook_pattern.search(content)
 
     # 2. JSX Theme element injection: find Theme element in Appearance
     theme_idx = content.find('{label:"Theme"')
@@ -222,10 +227,21 @@ _SKILL_MD_PATCHED = (
     'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python",'
     'md:"text/markdown",markdown:"text/markdown"}'
 )
+# 2.35.2 renamed the tables (uNa -> vPa, vNa -> DPa, rNa -> sPa) and
+# upstream fixed #25 itself: vPa already maps md/markdown.
+_SKILL_MD_VPA_FIXED = 'md:"text/markdown",markdown:"text/markdown"'
 
 
 def _apply_skill_md_patch(content):
-    """Add md/markdown to the text-file extension map; new content or None."""
+    """Add md/markdown to the text-file extension map; new content or None.
+
+    Upstream fixed #25 in 2.35.2 (vPa already carries md/markdown), so on
+    the new bundle this is a no-op guard. The legacy uNa path is kept for
+    old bundles. Anything else fails closed.
+    """
+    if _SKILL_MD_VPA_FIXED in content:
+        print("[web-patch] md/markdown already in text-file extension map (upstream fixed #25 in 2.35.2)")
+        return content
     on_count = content.count(_SKILL_MD_UNPATCHED)
     off_count = content.count(_SKILL_MD_PATCHED)
     if on_count == 1 and off_count == 0:
@@ -512,6 +528,8 @@ def patch_main(file_path):
     if content is None:
         return False
     content = _apply_signin_resume_patch(content)
+    if content is None:
+        return False
     content = _apply_stop_button_patch(content)
     if content is None:
         return False

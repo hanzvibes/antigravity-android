@@ -17,6 +17,11 @@ sets no ``accept`` filter), and the page reads it through the File API
 adds ``md``/``markdown`` to ``uNa`` so extension-based detection
 accepts Markdown files even when the picker supplies no MIME type.
 
+NOTE (refresh #42, 2026-12-02): upstream fixed #25 in 2.35.2 — the
+tables are renamed (``uNa`` -> ``vPa``, ``vNa`` -> ``DPa``) and ``vPa``
+already maps ``md``/``markdown``. The patcher is now a no-op guard on
+the new bundle; the legacy ``uNa`` path is kept for old bundles.
+
 Run: python3 web/tests/test_patch_main_skill_md.py
 (also driven by web/tests/selftest.sh)
 """
@@ -84,6 +89,22 @@ class SkillMdPatchTest(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertEqual(already, out)
 
+    def test_upstream_fixed_vpa_is_noop(self):
+        # 2.35.2 renamed the tables (uNa -> vPa, vNa -> DPa) and upstream
+        # fixed #25 itself: vPa already maps md/markdown. The patcher
+        # must accept that as-is and change nothing.
+        vpa_fixed = (
+            'sPa="text/plain text/csv text/markdown text/html".split(" "),'
+            'vPa={txt:"text/plain",md:"text/markdown",markdown:"text/markdown",'
+            'ts:"text/x-typescript",py:"text/x-python"};'
+            'function DPa(a,b){b=b.split(";")[0].trim().toLowerCase();'
+            'if(sPa.includes(b))return b;'
+            'b=a.lastIndexOf(".");if(!(b<=0))return vPa[a.slice(b+1).toLowerCase()]}'
+        )
+        out = patch_main._apply_skill_md_patch(vpa_fixed)
+        self.assertIsNotNone(out)
+        self.assertEqual(vpa_fixed, out)
+
     def test_missing_pattern_fails_closed(self):
         # No uNa map at all: patching must fail, not silently pass, so
         # the build stops instead of shipping a bundle that still
@@ -117,14 +138,12 @@ class SkillMdPatchTest(unittest.TestCase):
 
     def test_generated_bundle_carries_patch(self):
         # The committed generated bundle must be regenerated with
-        # web/build.sh after any patch_main.py change.
+        # web/build.sh after any patch_main.py change. On 2.35.2 the
+        # md entries come from upstream's own vPa map (no uNa exists).
         with open(os.path.join(WEB, "generated", "main.js"), encoding="utf-8") as f:
             generated = f.read()
         self.assertIn('md:"text/markdown",markdown:"text/markdown"', generated)
-        self.assertNotIn(
-            'uNa={ts:"text/x-typescript",tsx:"text/x-typescript",py:"text/x-python"}',
-            generated,
-        )
+        self.assertIn('vPa={txt:"text/plain"', generated)
 
 
 if __name__ == "__main__":
