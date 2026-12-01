@@ -135,5 +135,10 @@ function validatePrismConfig(patch) {
   if (patch.ignoreReducedMotion !== undefined) {
     out.ignoreReducedMotion = patch.ignoreReducedMotion === true || patch.ignoreReducedMotion === 'on' || patch.ignoreReducedMotion === '1';
   }
+  /* Slice B: 2D model picker flag. 'on' mounts the picker (see
+   * prism-picker/adapter.js); 'off' (default) leaves it unmounted. */
+  if (patch.picker !== undefined) {
+    out.picker = pickOf(patch.picker, 'on|off', state.cfg.picker);
+  }
   return out;
 }

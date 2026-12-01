@@ -53,7 +53,13 @@ var DEFAULT_PRISM_CFG = {
   codeFont: 'default',
   codeLigatures: false,
   ambientIntensity: '100',
-  ignoreReducedMotion: false
+  ignoreReducedMotion: false,
+  /* Slice B: 2D model picker. Default 'off' (the design-doc exception
+   * — the picker ships DISABLED until the touch_model_menu collision
+   * is proven resolved on-device); 'on' mounts it. The picker bundle
+   * reads this via __agPrism.getConfig().picker; setConfig({picker})
+   * syncs it with the ag_prism_picker localStorage flag. */
+  picker: 'off'
 };
 
 var PRISM_CONFIG_KEY = 'ag_prism_config';

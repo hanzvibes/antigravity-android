@@ -37,7 +37,12 @@ var state = {
   lastOpenAt: 0,
   opens: 0,
   observer: null,
-  scanTimer: 0
+  scanTimer: 0,
+  /* Slice B (Prism picker) coordination: while the Prism 2D picker is
+   * mounted it calls __agTouchModelMenu.suspend(); suspended, this
+   * patch arms nothing and registers no rows, so the two pickers never
+   * fight over the same trigger/panel. Default false = stock behaviour. */
+  suspended: false
 };
 
 /**
@@ -188,6 +193,13 @@ function enhanceGroup(group) {
 }
 
 function scan() {
+  /* Slice B: suspended while the Prism picker owns the trigger —
+   * register no rows; drop the observer so no scan re-arms it. */
+  if (state.suspended) {
+    state.groups = 0;
+    disconnectObserver();
+    return;
+  }
   if (!isPanelOpen()) {
     state.groups = 0;
     disconnectObserver();
@@ -214,6 +226,8 @@ function scheduleScan() {
 }
 
 function armPanelObserver() {
+  /* Slice B: suspended while the Prism picker owns the trigger. */
+  if (state.suspended) return;
   var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
   if (window.MutationObserver && root) {
     if (!state.observer) {
@@ -246,6 +260,9 @@ function install() {
   }
 
   var onInteract = function (ev) {
+    /* Slice B: suspended while the Prism picker owns the trigger —
+     * do not arm the panel observer (rows stay unregistered). */
+    if (state.suspended) return;
     var t = ev && ev.target;
     if (!t || !t.closest) return;
     if (t.closest(CONFIG.trigger) || t.closest(CONFIG.panel) || isPanelOpen()) {
@@ -267,6 +284,19 @@ function install() {
 window.__agTouchModelMenu = {
   __installed: true,
   config: CONFIG,
+  /* Slice B (Prism picker) coordination: suspend() stops this patch
+   * arming its panel observer and registering rows while the Prism
+   * picker owns the model trigger; resume() restores stock behaviour
+   * (re-scanning if the native panel is open). No-op safe when the
+   * panel is closed. Default: not suspended. */
+  suspend: function () {
+    state.suspended = true;
+    try { disconnectObserver(); } catch (_) {}
+  },
+  resume: function () {
+    state.suspended = false;
+    if (isPanelOpen()) armPanelObserver();
+  },
   probe: function () {
     var groups = 0;
     var options = 0;
@@ -275,6 +305,7 @@ window.__agTouchModelMenu = {
     return {
       installed: state.installed,
       hasTouch: state.hasTouch,
+      suspended: state.suspended,
       rows: state.rows,
       groups: groups,
       options: options,

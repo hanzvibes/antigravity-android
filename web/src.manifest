@@ -59,6 +59,17 @@ src/patches/prism/attrs.js
 src/patches/prism/loader.js
 src/patches/prism/public-api.js
 
+bundle iife patches/prism-picker.js
+src/patches/prism-picker/model-catalog.js
+src/patches/prism-picker/host-bridge.js
+src/patches/prism-picker/orch-live-badge.js
+src/patches/prism-picker/periodic-2d-style.js
+src/patches/prism-picker/periodic-2d-view.js
+src/patches/prism-picker/periodic-2d-sync.js
+src/patches/prism-picker/periodic-2d-picker.js
+src/patches/prism-picker/adapter.js
+src/patches/prism-picker/public-api.js
+
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js
 src/patches/startup_ready/error-capture.js
