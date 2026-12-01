@@ -64,7 +64,7 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> prism.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> prism.js -> prism-picker.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
 
       bridge.cache.js was removed: main.js never referenced window.__agCache,
       and the fetch interceptor is an unnecessary failure surface. core's fetch
@@ -80,6 +80,11 @@
          set by theme-bootstrap/theme_sync; must load before bridge.core.js
          and generated/main.js so tokens apply before React renders. -->
     <script src="./generated/patches/prism.js"></script>
+    <!-- Obsidian Prism 2D model picker (slice B): reads the data-ag-cs-*
+         attributes slice A sets; disabled by default (ag_prism_picker),
+         and while active it suspends touch_model_menu so the two pickers
+         never fight over the model trigger. -->
+    <script src="./generated/patches/prism-picker.js"></script>
     <script src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>

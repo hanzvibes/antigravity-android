@@ -31,12 +31,75 @@ the host vars directly (`var(--background)` 17×, `var(--foreground)` 18×,
 layer alone produces a real visible theme. Component rules travel with the
 slices that own their components (slice B: model menu, etc.).
 
-## What is NOT included in this slice
+## What is vendored in this slice (slice B — 2D model picker)
+
+Slice B adds a second vendored directory, `web/src/patches/prism-picker/`
+(own bundle `generated/patches/prism-picker.js`, ~283 KB vendored), plus
+the fork-side `adapter.js` / `public-api.js` in the same directory and
+the `picker` flag in the shared slice-A config (`config.js` /
+`palette.js` / `loader.js`).
+
+| File | Upstream source | Change |
+| --- | --- | --- |
+| `model-catalog.js` | `vendor/periodic-picker/model-catalog.js` (70,612 B) | **None — vendored verbatim, unmodified** (only the fork provenance header was added). Hardcoded 90-slot table + aux presets + 2026Q4 benchmark DB, no fetch — clean as-is. sha256 (original): `e8740b4b13bc895a…` |
+| `host-bridge.js` | `vendor/periodic-picker/host-bridge.js` (72,878 B) | **None — vendored verbatim, unmodified.** The Android blocker, rebound by evidence, not by edits: its fiber-first reader matches prop names that literally exist in this fork's `web/main.js` (`setModelConfigByLabelForConversation` 3×, `setCurrentModelConfigByLabel` 2×, `visibleModelConfigs` 8×, `getModelConfigForConversation` 3×, `effortIndex` 3×, `modelOptions` 4×, `selectedModel` 16×, `currentModelConfig` 27×, `setIsOpen` 29×, `setSelectedModel` 15×). The names that do NOT exist are bridge-internal (`onSelectModel` 0× — the reader never sets `ctx.onSelectModel`, so that branch is dead upstream too; `orchestratorPlanners` 0× — the orchestrator-planner path is dead in this bundle). The guaranteed commit path is the DOM fallback: click the `[data-testid="model-selector-panel"]` item whose text equals the label — the fork's own model menu commits on exactly that click. sha256 (original): `336c772c727217e6…` |
+| `orch-live-badge.js` | `vendor/periodic-picker/orch-live-badge.js` (10,075 B) | **None — vendored verbatim, unmodified.** sha256 (original): `f71df1932e7ee3ea…` |
+| `periodic-2d-style.js` | `vendor/periodic-picker/periodic-2d-style.js` (38,153 B) | **None — vendored verbatim, unmodified.** sha256 (original): `b741f276b7a3f850…` |
+| `periodic-2d-view.js` | `vendor/periodic-picker/periodic-2d-view.js` (39,730 B) | **None — vendored verbatim, unmodified.** sha256 (original): `0054de6827d9e0c2…` |
+| `periodic-2d-sync.js` | `vendor/periodic-picker/periodic-2d-sync.js` (16,439 B) | **None — vendored verbatim, unmodified.** sha256 (original): `6a1225903119ee81…` |
+| `periodic-2d-picker.js` | `vendor/periodic-picker/periodic-2d-picker.js` (35,461 B) | **None — vendored verbatim, unmodified.** Pure DOM controller (0 WebGL2, 0 Canvas, 0 continuous rAF). sha256 (original): `d27ead289b452268…` |
+| `adapter.js`, `public-api.js` | — (no upstream file) | **Fork-side original code**: gating (default OFF), mount/destroy, `touch_model_menu` suspend/resume coordination, `probe().hostContext` (which commit path the bridge resolves to on the live page). |
+
+## What is NOT included in slice B
+
+- The stub `periodic-picker-stub.js` (2,045 B) is **not** vendored: its
+  two-phase load exists to lazy-load the 3D picker through a
+  `__agPrismSetting("request-periodic-picker")` channel the fork does
+  not have; the full 2D set ships in this bundle and the controller's
+  own `syncBadges()` provides the trigger keycap glyphs.
+- The 3D files `periodic-picker.js` (312,729 B) and `keyboard-3d-gl.js`
+  (571,967 B) are **not** vendored — 2D only, by design.
+- The `model-glyph-crystal.js` bar mount (slice A vendored the crystal
+  core for it) is still not wired: the picker grid does not mount a
+  crystal bar on the model-selector panel in this slice.
+- Prism's absorbed MIT-licensed upstream components (see slice A note
+  above) are still not vendored.
+
+## Slice B known gaps (also in the PR body)
+
+- **Element grid vs real fork labels.** `model-catalog.js` maps a host
+  label to a periodic-table slot only when the label contains an
+  element name ("Gemini Carbon" → Z=6). A static grep of this fork's
+  `web/main.js` finds NO element names at all (Carbon/Neon/Argon/Iron/
+  Krypton/Xenon/Hydrogen: 0×); real runtime labels look like "Gemini 3
+  Pro" / "Gemini 2.5 Flash", which `parseElementModelLabel` returns
+  `null` for. Unknown labels still appear — as neutral custom aux
+  slots (and "Flash"/"Claude …" map to their aux groups) — so the
+  picker degrades to an aux-only grid, not an empty one. Whether the
+  live model provider serves element-named labels at runtime must be
+  confirmed on-device.
+- **Fiber commit path unverified at runtime.** Static grep proves the
+  prop names exist in the bundle; it cannot prove the fiber walk from
+  the trigger element reaches them. If it does not, the DOM-fallback
+  click is the commit path. `__agPrismPicker.probe().hostContext`
+  reports which one resolved live.
+- **Orchestrator planner dead.** `orchestratorPlanners` is 0× in
+  `web/main.js`, so the orchestrator-latching branch of the picker
+  cannot trigger on this fork; the Orchestrator aux slot can still
+  appear if the host serves that label.
+- **Collision coordination is suspension, not a merge.** While the
+  picker is active, `touch_model_menu` is fully suspended (its
+  capture handlers never arm); the picker's own effort UI replaces
+  the native effort submenu. If the native panel somehow opens while
+  the picker is active, both handlers are live for that panel — the
+  residual risk, named in the PR body.
+
+## Still not included (slices A+B)
 
 - Prism's absorbed MIT-licensed upstream components (`agy-claude-style`,
   `antigrative-dashboard`, effort slider, `antigravity-chinese` — see
   upstream `NOTICE` §2 / `THIRD_PARTY_NOTICES.md`) are **not** vendored
-  here: slice A uses only Obsidian Prism's own GPL-3.0 modules above.
+  here: slices A+B use only Obsidian Prism's own GPL-3.0 modules above.
 - The Node compiler (`~510 KB` of `.cjs` infra), `ui-runtime.js`
   (151 KB), the 2D/3D picker, the context vial, and the mascots are not
   part of this slice; they arrive (or not) with slices B/C/D.

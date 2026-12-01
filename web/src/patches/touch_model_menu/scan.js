@@ -28,6 +28,13 @@ function enhanceGroup(group) {
 }
 
 function scan() {
+  /* Slice B: suspended while the Prism picker owns the trigger —
+   * register no rows; drop the observer so no scan re-arms it. */
+  if (state.suspended) {
+    state.groups = 0;
+    disconnectObserver();
+    return;
+  }
   if (!isPanelOpen()) {
     state.groups = 0;
     disconnectObserver();
@@ -54,6 +61,8 @@ function scheduleScan() {
 }
 
 function armPanelObserver() {
+  /* Slice B: suspended while the Prism picker owns the trigger. */
+  if (state.suspended) return;
   var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
   if (window.MutationObserver && root) {
     if (!state.observer) {

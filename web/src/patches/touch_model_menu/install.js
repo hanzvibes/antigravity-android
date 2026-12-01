@@ -16,6 +16,9 @@ function install() {
   }
 
   var onInteract = function (ev) {
+    /* Slice B: suspended while the Prism picker owns the trigger —
+     * do not arm the panel observer (rows stay unregistered). */
+    if (state.suspended) return;
     var t = ev && ev.target;
     if (!t || !t.closest) return;
     if (t.closest(CONFIG.trigger) || t.closest(CONFIG.panel) || isPanelOpen()) {

@@ -128,6 +128,7 @@ function installPrism() {
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
   try { armThemeObserver(); } catch (e) { /* ignore */ }
   state.installed = true;
+  notifyPrismPicker();
   return true;
 }
 
@@ -135,7 +136,22 @@ function syncPrism() {
   if (PRISM_KILLED || !state.installed) return false;
   try { injectPrismCss(); } catch (e) { /* ignore */ }
   try { applyRootAttrs(); } catch (e) { /* ignore */ }
+  notifyPrismPicker();
   return true;
+}
+
+/* Slice B coordination: the picker lives in its own bundle
+ * (patches/prism-picker.js), which loads AFTER this one, so
+ * __agPrismPicker may not exist yet at install time — the picker
+ * bundle reads the same flag on its own install. Once it exists,
+ * every theme sync re-syncs it (setConfig({picker}) flows through
+ * here), and theme destroy tears it down with the theme. All calls
+ * are defensive: a missing picker is a no-op, never an error. */
+function notifyPrismPicker() {
+  try {
+    var pk = window.__agPrismPicker;
+    if (pk && typeof pk.sync === 'function') pk.sync();
+  } catch (e) { /* ignore */ }
 }
 
 function setPrismConfig(patch) {
@@ -163,6 +179,12 @@ function destroyPrism() {
   } catch (e) { /* ignore */ }
   try { removePrismCss(); } catch (e) { /* ignore */ }
   try { removeRootAttrs(); } catch (e) { /* ignore */ }
+  /* Slice B: the picker reads the theme attrs this just removed, so
+   * it goes down with the theme (re-install re-syncs it). */
+  try {
+    var pk = window.__agPrismPicker;
+    if (pk && typeof pk.destroy === 'function') pk.destroy();
+  } catch (e) { /* ignore */ }
   state.installed = false;
   state.cssHash = null;
   state.lastTheme = null;
