@@ -113,6 +113,7 @@ Run: python3 web/tests/test_rich_approvals.py
 """
 
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -129,6 +130,12 @@ ENV = os.path.join(ROOT, "env", "overlay", "lib", "daemon")
 # (which pins 4ccc3c5, the pre-Voice base).
 PRE_SLICE_BASE = "1e115d5942e0134610dc509a75fddcd14440dcbd"
 
+# Pre-fix base for PR #31 (CoreEventWatcher false alarm): main @ 2fdf592
+# (PR #30 merged). The watcher there still matches the bare "sigill"
+# substring, so the regression tests below fail on it — the suite is
+# non-vacuous with respect to the fix.
+PRE_FIX_BASE = "2fdf5927ad795929ae0c292e7a26c86ca69c9359"
+
 
 def _read_app(rel):
     with open(os.path.join(APP, rel), encoding="utf-8", errors="ignore") as f:
@@ -140,13 +147,66 @@ def _read_root(rel):
         return f.read()
 
 
-def _git_show_base(rel):
-    """File contents at the pre-slice base; None if absent there."""
+def _git_show_at(sha, rel):
+    """File contents at a pinned commit; None if absent there."""
     proc = subprocess.run(
-        ["git", "show", "%s:%s" % (PRE_SLICE_BASE, rel)],
+        ["git", "show", "%s:%s" % (sha, rel)],
         cwd=ROOT, capture_output=True, text=True,
     )
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _git_show_base(rel):
+    """File contents at the pre-slice base; None if absent there."""
+    return _git_show_at(PRE_SLICE_BASE, rel)
+
+
+def _fatal_rule_literals(java_source):
+    """(exclusions, positives) of isFatalErrorLine, read from the source.
+
+    Parses the helper method body: literals in the early-return `false`
+    block are benign exclusions; literals in the final `return` are
+    positive crash signatures. Raises (KeyError/ValueError) if the
+    method is absent, so a future rewrite that drops the helper fails
+    loudly instead of silently passing with empty literal sets — and
+    the classification test below errors, rather than passes, on the
+    pre-fix code.
+    """
+    start = java_source.index(
+        "private static boolean isFatalErrorLine(String lower)")
+    body_start = java_source.index("{", start)
+    depth = 0
+    end = body_start
+    while end < len(java_source):
+        ch = java_source[end]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    body = java_source[body_start:end + 1]
+    false_at = body.index("return false;")
+    exclusion_part = body[:false_at]
+    positive_part = body[false_at:]
+    exclusions = re.findall(r'lower\.contains\("([^"]+)"\)', exclusion_part)
+    positives = re.findall(r'lower\.contains\("([^"]+)"\)', positive_part)
+    return exclusions, positives
+
+
+def _classify_fatal(line, exclusions, positives):
+    """What isFatalErrorLine would return for one core log line.
+
+    Mirrors the helper exactly: exclusions first (a lifecycle
+    announcement is never fatal, whatever else it contains), then any
+    positive crash signature. The input is lower-cased here just as
+    handleStreamLine lower-cases the line before calling the helper.
+    """
+    lower = line.lower()
+    if any(e in lower for e in exclusions):
+        return False
+    return any(p in lower for p in positives)
 
 
 class RichApprovalsTest(unittest.TestCase):
@@ -192,6 +252,98 @@ class RichApprovalsTest(unittest.TestCase):
         # notification handler + the event journal.
         self.assertNotIn("VoiceForegroundService", watcher)
         self.assertNotIn("WebBrowserAutomationHandler", watcher)
+
+    def test_watcher_fatal_rule_excludes_lse_compat_announcements(self):
+        """PR #31: the lse_compat INIT/SUCCESS lines must NOT be fatal.
+
+        First device report (2026-12-02, Xiaomi Pad 6): the watcher
+        posted an "Antigravity Core Error" notification for
+        "[lse_compat] INIT: installing kernel SIGILL handler" — a normal
+        startup announcement from liblse_compat (env/liblse_compat/
+        liblse_compat.c:791), because the old fatal branch matched the
+        bare substring "sigill". The matching SUCCESS announcement
+        (liblse_compat.c:810) false-positived the same way. The rule is
+        now factored into isFatalErrorLine: lifecycle announcements are
+        excluded first, and only genuine crash signatures match.
+        """
+        watcher = _read_app("core/CoreEventWatcher.java")
+        # The bare "sigill" substring must be gone from the fatal rule —
+        # it is the false-positive root.
+        self.assertNotIn('lower.contains("sigill")', watcher)
+        # The rule is a helper, wired into handleStreamLine.
+        self.assertIn("if (isFatalErrorLine(lower)) {", watcher)
+        self.assertIn("private static boolean isFatalErrorLine(String lower)", watcher)
+        # Benign lifecycle announcements are excluded first.
+        self.assertIn('"[lse_compat] init:"', watcher)
+        self.assertIn('"[lse_compat] success:"', watcher)
+        # Genuine SIGILL crash signatures are still matched.
+        self.assertIn('"unhandled sigill"', watcher)
+        self.assertIn('"sigill:"', watcher)
+        # The other crash clauses survived unchanged.
+        self.assertIn('"panic:"', watcher)
+        self.assertIn('"fatal error:"', watcher)
+        self.assertIn('"sigsegv"', watcher)
+
+    def test_watcher_fatal_rule_classifies_real_lines(self):
+        """PR #31: replay the exact log lines through the rule.
+
+        Extracts the isFatalErrorLine literals from CoreEventWatcher.java
+        and classifies real lines with them: the lse_compat INIT/SUCCESS
+        announcements must NOT be fatal; the genuine unhandled-SIGILL
+        line, a Go runtime SIGILL crash header, and the panic /
+        fatal-error / SIGSEGV lines MUST be fatal. The stream path is
+        the real one: liblse_compat log_raw writes to fd 2 (stderr),
+        CoreLauncher merges stderr into stdout
+        (redirectErrorStream(true)), and streamLog feeds every merged
+        line to handleStreamLine — so these lines reach the rule exactly
+        as classified here. If the rule matches nothing, the genuine
+        crash probes fail — the test is fail-closed, not vacuous.
+        """
+        watcher = _read_app("core/CoreEventWatcher.java")
+        exclusions, positives = _fatal_rule_literals(watcher)
+        self.assertTrue(exclusions, "fatal rule has no benign exclusions")
+        self.assertTrue(positives, "fatal rule has no positive clauses")
+        fatal = [
+            # Genuine unhandled SIGILL, liblse_compat.c:742.
+            "[lse_compat] FATAL: unhandled SIGILL at PC=0x0000000000000000 INSN=0x0000000000000000",
+            # Go runtime crash header for an illegal instruction.
+            "SIGILL: illegal instruction",
+            "panic: runtime error: invalid memory address or nil pointer dereference",
+            "fatal error: all goroutines are asleep - deadlock!",
+            "FATAL ERROR: This binary was compiled with lse enabled",
+            "SIGSEGV: segmentation violation",
+        ]
+        benign = [
+            # The reported false alarm, liblse_compat.c:791.
+            "[lse_compat] INIT: installing kernel SIGILL handler",
+            # The matching SUCCESS announcement, liblse_compat.c:810.
+            "[lse_compat] SUCCESS: SIGILL handler active in Linux kernel",
+            "core ready on 127.0.0.1:45160",
+            "[approval:request] request_id=abc123",
+        ]
+        for line in fatal:
+            self.assertTrue(_classify_fatal(line, exclusions, positives),
+                            "expected fatal: %r" % line)
+        for line in benign:
+            self.assertFalse(_classify_fatal(line, exclusions, positives),
+                             "expected benign: %r" % line)
+
+    def test_negative_control_pre_fix_watcher_matches_bare_sigill(self):
+        """PR #31: the regression tests are non-vacuous.
+
+        At the pre-fix base (main @ 2fdf592, PR #30 merged) the watcher
+        still matches the bare "sigill" substring and has no
+        isFatalErrorLine helper, so the INIT line would false-positive
+        there — and the classification test above errors on that file
+        (no helper to parse) instead of passing.
+        """
+        pre_fix = _git_show_at(
+            PRE_FIX_BASE, "app/src/main/java/com/agy/core/CoreEventWatcher.java")
+        self.assertIsNotNone(pre_fix)
+        self.assertIn('lower.contains("sigill")', pre_fix)
+        self.assertNotIn("isFatalErrorLine", pre_fix)
+        self.assertNotIn('"[lse_compat] init:"', pre_fix)
+        self.assertNotIn('"unhandled sigill"', pre_fix)
 
     def test_notification_handler_approvals(self):
         handler = _read_app("gateway/handlers/NotificationHandler.java")

@@ -81,10 +81,7 @@ public final class CoreEventWatcher {
             String lower = safeLine.toLowerCase(Locale.US);
 
             // 1. Fatal errors (highest priority)
-            if (lower.contains("panic:")
-                    || lower.contains("fatal error:")
-                    || lower.contains("sigsegv")
-                    || lower.contains("sigill")) {
+            if (isFatalErrorLine(lower)) {
                 handleFatalError(safeLine);
                 return;
             }
@@ -145,6 +142,44 @@ public final class CoreEventWatcher {
         } catch (Throwable t) {
             Log.w(TAG, "event watcher line error: " + t.getMessage());
         }
+    }
+
+    /**
+     * Genuine crash signatures only — decides whether a lower-cased core
+     * log line reports a real crash.
+     *
+     * The bare substring "sigill" used to match here, but liblse_compat
+     * announces its own startup on every core start with
+     * "[lse_compat] INIT: installing kernel SIGILL handler" (and a
+     * matching "[lse_compat] SUCCESS: SIGILL handler active in Linux
+     * kernel" line), which is normal behaviour, not a crash — on CPUs
+     * that already have LSE the installed handler simply never fires.
+     * Those lifecycle lines are excluded first. A SIGILL still counts
+     * as fatal when it is actually reported as unhandled
+     * ("[lse_compat] FATAL: unhandled SIGILL at PC=...") or as a
+     * runtime crash header ("SIGILL: illegal instruction").
+     *
+     * The other clauses are kept as-is, with the evidence for each:
+     * "panic:" is the Go runtime panic prefix (the core is a Go binary);
+     * "fatal error:" is the Go runtime fatal-error prefix and also
+     * covers the loader's "FATAL ERROR: This binary was compiled with
+     * lse enabled"; "sigsegv" is a real segfault report. None of the
+     * three appears in any benign line liblse_compat emits — its
+     * log_raw calls only ever print INIT / SUCCESS / ERROR / FATAL
+     * lines, and only the FATAL one reports a crash. (The ERROR line,
+     * "[lse_compat] ERROR: raw_rt_sigaction failed ...", contains no
+     * crash signature, so it stays non-fatal exactly as before.)
+     */
+    private static boolean isFatalErrorLine(String lower) {
+        if (lower.contains("[lse_compat] init:")
+                || lower.contains("[lse_compat] success:")) {
+            return false;
+        }
+        return lower.contains("panic:")
+                || lower.contains("fatal error:")
+                || lower.contains("sigsegv")
+                || lower.contains("unhandled sigill")
+                || lower.contains("sigill:");
     }
 
     private void handleTaskStart(String safeLine) {
