@@ -95,7 +95,12 @@ const documentStub = {
     return el;
   },
   head: { appendChild(el) { appendedStyles.push(el); } },
-  documentElement: { style: { setProperty() {} } },
+  // PR #32: bundle.js sets data-ag-compact="1" on <html> by default.
+  documentElement: {
+    style: { setProperty() {} },
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+  },
   addEventListener(type, fn, opts) { docListeners.push({ type, fn, opts }); },
 };
 
@@ -121,6 +126,9 @@ vm.runInContext(`(function(){\n${BUNDLE}\n${TABLET}\n})();`, sandbox, { filename
 assert.equal(windowStub.BASE_UI_ANIMATIONS_DISABLED, true);
 assert.equal(windowStub.__agWebOptimizations.installed, true);
 assert.equal(windowStub.__agWebOptimizations.version, '3.2.0');
+
+// 1b. Compact layout flag (fork, PR #32): ON by default.
+assert.equal(documentStub.documentElement.attrs['data-ag-compact'], '1');
 
 // 2. One injected style tag with the perf CSS, no translateZ(0).
 assert.equal(appendedStyles.length, 1, `expected 1 style tag, got ${appendedStyles.length}`);

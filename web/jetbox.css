@@ -3492,3 +3492,130 @@ canvas.hiddenCanvasElement {
     z-index: var(--sdk-z-index-tooltip, 1070);
   }
 }
+
+/* Compact layout (fork, PR #32) — implemented from scratch in the fork;
+ * no WhiteBr1ck/agy-powertools code used (idea only: tighten line-height
+ * to ~1.4, paragraph/message spacing, tool-row and composer padding).
+ * Every rule is scoped under html[data-ag-compact="1"], set by
+ * web/src/patches/web_optimizations/bundle.js (ON by default; off via
+ * window.__AG_COMPACT_LAYOUT__ === false or localStorage
+ * ag_compact_layout === 'false' | '0'). jetbox.css loads BEFORE
+ * compiled_tailwind.css, so each rule below beats the Tailwind utility
+ * it overrides on specificity, not on order.
+ *
+ * Deliberately NOT touched here: font sizes anywhere (the client's
+ * font setting owns them); the PR #5 Okaidia palette and code
+ * line-height 1.6 (re-asserted below so message line-height can never
+ * bleed into code); the welcome screen ([data-testid=
+ * "coordinator-welcome"] — its own leading-relaxed / space-y-3); the
+ * model picker / touch_model_menu; the composer input itself; Prism
+ * theme variables / host vars; the tablet viewport/scale mechanism.
+ * Interactive rows keep the core's own minimum heights — the lowest
+ * interactive height in the core is min-h-7 (28px), subagent rows use
+ * min-h-8 (32px) — and no rule here reduces a tap target below 28px. */
+
+/* A. Message line-height ~1.4 (inheritance base for user + agent text). */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] {
+  line-height: 1.4;
+}
+
+/* A2. Agent markdown body (core: text-base + leading-relaxed = 1.625)
+ * and the looser fixed leading utilities used on message text -> 1.4.
+ * leading-snug (1.375, used by .code-block) and leading-tight (1.25)
+ * are already tighter and are deliberately left alone. The .text-base
+ * line is needed because .text-base sets its OWN line-height (20px at
+ * 14px), which inheritance from A1 cannot override; .text-sm is NOT
+ * overridden here because .code-block is text-sm + leading-snug and a
+ * higher-specificity .text-sm rule would beat leading-snug and change
+ * code line-height. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-relaxed,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-normal,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-7,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-6,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .text-base,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-relaxed,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-normal,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-7,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-6,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .text-base {
+  line-height: 1.4;
+}
+
+/* A3. Code guard: Prism code keeps the PR #5 line-height 1.6, even
+ * inside compact messages (same value as .theme-light/.theme-dark). */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] pre[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] code[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] pre[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] code[class*="language-"] {
+  line-height: 1.6;
+}
+
+/* B1. Agent markdown paragraph spacing: core p+p margin-top 8px
+ * ([&:not(.gap-2)>p+p]:mt-2, same :not(.gap-2) guard) -> 4px. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root]:not(.gap-2) > p + p {
+  margin-top: 4px;
+}
+
+/* B2/B3 live in @layer ag-compact — and ONLY B2/B3 do. The core sets
+ * heading/divider margins with !important Tailwind utilities that live
+ * in @layer utilities, and for !important declarations the cascade is
+ * REVERSED: layered !important beats unlayered !important, and the
+ * EARLIEST layer wins. jetbox.css loads before compiled_tailwind.css,
+ * so ag-compact (declared here) is earlier than utilities and wins
+ * the !important battle. The other rules in this section stay
+ * UNLAYERED on purpose: for normal (non-!important) declarations
+ * unlayered beats layered, which is how they beat the utilities. */
+@layer ag-compact {
+/* B2. Agent markdown headings: core h1/h2 !mt-6 (24px) -> 16px,
+ * h3/h4 !mt-3 (12px) -> 8px. !important is required: the core sets
+ * these with !important Tailwind variants ([&_h1]:!mt-6 etc.). */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h1,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h2 {
+  margin-top: 16px !important;
+}
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h3,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h4 {
+  margin-top: 8px !important;
+}
+
+/* B3. Agent markdown dividers: core .md-divider-spacing hr margins
+ * 1.5rem (24px, !important) -> 1rem (16px). */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root].md-divider-spacing hr {
+  margin-top: 1rem !important;
+  margin-bottom: 1rem !important;
+}
+}
+
+/* B4. Turn top padding: core [data-testid="user-input-step"].pt-6
+ * (24px, first/last turn) -> 12px. Middle turns already use pt-0.5
+ * (2px) and are untouched. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-input-step"].pt-6 {
+  padding-top: 12px;
+}
+
+/* B5. Queued/pending turn gaps: core mt-3.5 (14px) -> 8px and
+ * mt-[22px] (22px) -> 12px inside pending-user-messages. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="pending-user-messages"] .mt-3\.5 {
+  margin-top: 8px;
+}
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="pending-user-messages"] .mt-\[22px\] {
+  margin-top: 12px;
+}
+
+/* C. Subagent-group content padding: core py-1 (4px top/bottom) -> 2px
+ * on the group's list container (pl-2 + py-1). The rows themselves
+ * keep the core's min-h-8 (32px) — tap targets do not shrink.
+ * Thinking / progress collapsible internals are left alone: main.js
+ * gives them no evidenced padding class to tighten safely. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="subagent-group-collapsible"] .pl-2.py-1 {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* D. Composer card outer padding: core p-1 (4px) -> 2px. The composer
+ * input itself (its own padding/height) is untouched. */
+html[data-ag-compact="1"] .surface-composer-card {
+  padding: 2px;
+}
