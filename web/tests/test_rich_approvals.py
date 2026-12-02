@@ -259,8 +259,8 @@ class RichApprovalsTest(unittest.TestCase):
         # expected now; the voice suite owns its markers.
         self.assertIn("case \"voice_service\":", disp)
         # MCP slice A landed later as PR #28 (browser_auto + torch),
-        # so both cases are expected now; the MCP server itself
-        # (agy-mcp-android, seeding, skills) is still slice B.
+        # and the MCP server itself (agy-mcp-android, seeding, skills)
+        # landed as slice B, PR #29 — both cases are expected now.
         self.assertIn("case \"browser_auto\":", disp)
         self.assertIn("return webBrowserAutomationHandler.handle(payload);", disp)
         self.assertIn("case \"torch\":", disp)
