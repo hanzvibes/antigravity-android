@@ -55,7 +55,11 @@ Excluded (asserted absent below):
   * AGENTS.md seed docs — the #37 voice prose is inseparable from
     MCP/share/extra-keys/swarm text; skipped entirely, noted in PR body.
   * browser_auto / torch gateway cases (torch cannot compile: the fork's
-    DeviceHandler has no handleTorch).
+    DeviceHandler has no handleTorch) — both landed later as refresh
+    #42 MCP slice A / PR #28; the dispatcher assertions are flipped
+    in test_gateway_voice_wiring, while the bundle/server assertions
+    below stay valid (MCP adds no mobile_bridge.js code and doesn't
+    touch SystemGatewayServer).
 
 Checks:
   1. New files exist with their key markers; javap-level method checks
@@ -271,10 +275,12 @@ class VoiceModeTest(unittest.TestCase):
         self.assertIn("return VoiceForegroundService.handleCommand(appContext, payload);", disp)
         self.assertIn("if (VoiceForegroundService.isActive()) {", disp)
         self.assertIn("VoiceForegroundService.stop(appContext);", disp)
-        # Other #37 slices must NOT have leaked in.
-        self.assertNotIn("WebBrowserAutomationHandler", disp)
-        self.assertNotIn("browser_auto", disp)
-        self.assertNotIn("\"torch\"", disp)
+        # MCP slice A landed later as PR #28 (browser_auto + torch),
+        # so both cases are expected now in the dispatcher. The MCP
+        # server itself (agy-mcp-android, seeding, skills) is slice B.
+        self.assertIn("WebBrowserAutomationHandler", disp)
+        self.assertIn("browser_auto", disp)
+        self.assertIn("\"torch\"", disp)
         # Approvals (PR #26) still intact.
         self.assertIn("case \"approval_poll\":", disp)
         self.assertIn("case \"subagent_notify\":", disp)

@@ -70,8 +70,9 @@ Excluded (MCP / share — asserted absent below):
   * ShareReceiverActivity (share-sheet / MCP slice).
   * GatewayDispatcher browser_auto / torch cases:
     browser_auto needs the MCP WebBrowserAutomationHandler, and torch
-    needs a DeviceHandler.handleTorch that does not exist in the fork —
-    neither of them is approvals.
+    needs a DeviceHandler.handleTorch — both landed later as
+    refresh #42 MCP slice A / PR #28, so they are expected now
+    (see the PR #28 notes in test_gateway_dispatcher_wiring).
   * (Voice Mode was excluded here when this suite was written, but it
     landed later as refresh #42 Slice 5 / PR #27: GET
     /gateway/voice/status + VoiceForegroundService + the voice_service
@@ -253,14 +254,22 @@ class RichApprovalsTest(unittest.TestCase):
         self.assertIn("return ApprovalActionReceiver.handlePoll(appContext, payload);",
                       disp)
         self.assertIn("private final Context appContext;", disp)
-        # MCP slices must NOT have leaked in. (The voice_service case
-        # was excluded here when this suite was written, but Voice Mode
-        # landed later as PR #27 — it is expected now; the voice suite
-        # owns its markers.)
+        # The voice_service case was excluded here when this suite was
+        # written, but Voice Mode landed later as PR #27 — it is
+        # expected now; the voice suite owns its markers.
         self.assertIn("case \"voice_service\":", disp)
-        self.assertNotIn("WebBrowserAutomationHandler", disp)
-        self.assertNotIn("browser_auto", disp)
-        self.assertNotIn("\"torch\"", disp)
+        # MCP slice A landed later as PR #28 (browser_auto + torch),
+        # so both cases are expected now; the MCP server itself
+        # (agy-mcp-android, seeding, skills) is still slice B.
+        self.assertIn("case \"browser_auto\":", disp)
+        self.assertIn("return webBrowserAutomationHandler.handle(payload);", disp)
+        self.assertIn("case \"torch\":", disp)
+        self.assertIn("return deviceHandler.handleTorch(payload);", disp)
+        self.assertIn("WebBrowserAutomationHandler", disp)
+        # Release order (PR #28): close the browser handler first,
+        # then wakelocks, then stop voice if active.
+        self.assertLess(disp.index("webBrowserAutomationHandler.close();"),
+                        disp.index("powerHandler.releaseAll();"))
 
     def test_gateway_server_approval_endpoint(self):
         server = _read_app("gateway/SystemGatewayServer.java")
