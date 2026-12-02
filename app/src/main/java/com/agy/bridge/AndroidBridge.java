@@ -7,6 +7,7 @@ import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.ThemeManager;
 import com.agy.ui.MainActivity;
+import com.agy.ui.extra.ClipboardImageReader;
 
 import java.lang.ref.WeakReference;
 import java.nio.charset.Charset;
@@ -20,6 +21,7 @@ import java.security.SecureRandom;
  */
 public final class AndroidBridge {
 
+    private final Context appContext;
     private final UiBridge ui = new UiBridge();
     private final ThemeBridge themeBridge;
     private final EngineBridge engine;
@@ -29,7 +31,7 @@ public final class AndroidBridge {
 
     public AndroidBridge(Context context, RuntimeManager runtime,
                          ShizukuBridge shizuku, ThemeManager theme) {
-        Context appContext = context.getApplicationContext();
+        this.appContext = context.getApplicationContext();
         this.themeBridge = new ThemeBridge(theme);
         this.engine = new EngineBridge(runtime);
         this.config = new EngineConfigJson(appContext, runtime, engine, shizuku, themeBridge);
@@ -96,6 +98,29 @@ public final class AndroidBridge {
     @JavascriptInterface
     public void setDesktopMode(boolean enabled) {
         ui.setDesktopMode(enabled);
+    }
+
+    // Refresh #42 Slice 3 (PR #25, clipboard paste only): the clipboard
+    // methods of upstream PR #37's AndroidBridge. Nothing else from #37's
+    // +179/-2 hunk is taken here — voice / extra-keys / preview /
+    // remote-portal methods belong to later slices. hasClipboardImage
+    // returns only a boolean (no content), so like #37 it needs no token;
+    // readClipboardImage returns image bytes and is token-gated.
+    @JavascriptInterface
+    public boolean hasClipboardImage() {
+        return ClipboardImageReader.hasClipboardImage(appContext);
+    }
+
+    /**
+     * Reads the current Android clipboard image (content:// or safe file://, max 12 MiB)
+     * as JSON: {"ok":true,"mime":"...","name":"...","base64":"..."} or {"ok":false,"error":"..."}.
+     */
+    @JavascriptInterface
+    public String readClipboardImage(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return ClipboardImageReader.readClipboardImageJson(appContext);
     }
 
     // Native-only helpers used while preparing the trusted app document.

@@ -49,6 +49,12 @@ src/patches/theme_sync/notify.js
 src/patches/theme_sync/install.js
 src/patches/theme_sync/public-api.js
 
+bundle iife patches/mobile_bridge.js
+src/patches/mobile_bridge/config.js
+src/patches/mobile_bridge/composer.js
+src/patches/mobile_bridge/clipboard_image.js
+src/patches/mobile_bridge/public-api.js
+
 bundle iife patches/prism.js
 src/patches/prism/config.js
 src/patches/prism/palette.js

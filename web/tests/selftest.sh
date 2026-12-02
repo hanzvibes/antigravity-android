@@ -12,6 +12,8 @@ bash "$TMP/web/build.sh"
 after="$(sha256sum "$TMP/web/main.js" | cut -d' ' -f1)"
 [ "$before" = "$after" ] || { echo "web/build.sh modified source main.js" >&2; exit 1; }
 [ -s "$TMP/web/generated/main.js" ] || { echo "generated/main.js missing" >&2; exit 1; }
+[ -s "$TMP/web/generated/patches/mobile_bridge.js" ] || { echo "generated/patches/mobile_bridge.js missing" >&2; exit 1; }
+grep -Fq 'src="./generated/patches/mobile_bridge.js"' "$TMP/web/index.html"
 grep -Fq 'src="./generated/main.js"' "$TMP/web/index.html"
 
 # Verify no double IIFE wrappers in generated bundles (excluding vendor main.js)
@@ -57,6 +59,7 @@ python3 "$ROOT/web/tests/test_startup_ready.py"
 python3 "$ROOT/web/tests/test_core_polish.py"
 python3 "$ROOT/web/tests/test_stop_button.py"
 python3 "$ROOT/web/tests/test_prism_theme.py"
+python3 "$ROOT/web/tests/test_clipboard_paste.py"
 
 echo "web build selftest: OK"
 python3 "$ROOT/web/tests/test_prism_picker.py"

@@ -85,7 +85,7 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> prism.js -> prism-picker.js -> prism-vial.js -> prism-mascots.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> mobile_bridge.js -> prism.js -> prism-picker.js -> prism-vial.js -> prism-mascots.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
 
       bridge.cache.js was removed: main.js never referenced window.__agCache,
       and the fetch interceptor is an unnecessary failure surface. core's fetch
@@ -97,6 +97,11 @@
     <script src="./generated/patches/web_optimizations.js"></script>
     <script src="./generated/patches/touch_model_menu.js"></script>
     <script src="./generated/patches/theme_sync.js"></script>
+    <!-- Clipboard image paste (refresh #42 Slice 3 / PR #25): clipboard-only
+         mobile_bridge bundle — installs the paste interceptor + focus
+         tracking and exposes __agDeliverPastedImage. Must load after
+         theme_sync.js and before bridge.core.js (same position as #37). -->
+    <script src="./generated/patches/mobile_bridge.js"></script>
     <!-- Obsidian Prism theme core (slice A): reads body/html theme classes
          set by theme-bootstrap/theme_sync; must load before bridge.core.js
          and generated/main.js so tokens apply before React renders. -->
