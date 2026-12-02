@@ -1,5 +1,7 @@
 /**
  * patches/web_optimizations.js - Targeted Android WebView optimizations (v3.2.0):
+ * 0. Compact layout flag (fork, PR #32): sets data-ag-compact="1" on <html>
+ *    unless disabled (see below); the compact rules live in web/jetbox.css.
  * 1. Base UI fast-path (`window.BASE_UI_ANIMATIONS_DISABLED = true`).
  * 2. Passive `scroll` listeners + block desktop overlay-scrollbar listeners (`X4a`, `P$a`)
  *    without breaking touchmove/wheel `preventDefault()` on interactive controls.
@@ -20,6 +22,26 @@ global.BASE_UI_ANIMATIONS_DISABLED = true;
 
 var doc = global.document;
 if (!doc) return;
+
+/* 0. Compact layout flag (fork, PR #32) — ON by default, two off-ramps
+ * (mirrors patches/prism/config.js exactly):
+ *   - window.__AG_COMPACT_LAYOUT__ === false
+ *   - localStorage 'ag_compact_layout' === 'false' | '0'
+ * Absent key = enabled. Sets data-ag-compact="1" on <html> before React
+ * renders (this bundle loads synchronously, before deferred main.js),
+ * so the compact rules in web/jetbox.css apply with no flash.
+ * Re-enable by clearing the off-ramp and reloading the page. */
+try {
+  var __agCompactOff = false;
+  if (global.__AG_COMPACT_LAYOUT__ === false) __agCompactOff = true;
+  try {
+    var __agCompactStored = global.localStorage && global.localStorage.getItem('ag_compact_layout');
+    if (__agCompactStored === 'false' || __agCompactStored === '0') __agCompactOff = true;
+  } catch (e) { /* ignore */ }
+  if (!__agCompactOff && doc.documentElement) {
+    doc.documentElement.setAttribute('data-ag-compact', '1');
+  }
+} catch (e) { /* ignore */ }
 
 var SCROLLBAR_DOC_EVENTS = {
   pointerdown: true,
