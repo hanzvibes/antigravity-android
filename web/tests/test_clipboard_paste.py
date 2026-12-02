@@ -2,13 +2,15 @@
 """Tests for the clipboard paste slice (refresh #42 Slice 3 / PR #25).
 
 Ports upstream PR #37's clipboard image paste onto the fork's 2.35.2 base,
-clipboard subset only — no /swarm, no Rich Approvals, no MCP,
-no Share Sheet, no Extra-Keys, no Quick Controls. (Voice Mode landed
-later as refresh #42 Slice 5 / PR #27, so the voice-absence guards this
-suite originally carried are superseded — see the PR #27 notes in
+clipboard subset only — no /swarm, no Rich Approvals, no MCP server
+(slice B), no Share Sheet, no Extra-Keys, no Quick Controls. (Voice Mode
+landed later as refresh #42 Slice 5 / PR #27, so the voice-absence guards
+this suite originally carried are superseded — see the PR #27 notes in
 test_source_fragments_carry_paste_markers,
 test_generated_bundle_carry_markers_voice_present_share_absent and
-test_manifest_and_index_wiring.)
+test_manifest_and_index_wiring. MCP slice A (browser_auto + torch
+gateway cases) landed later as PR #28; the "no MCP" scope note above
+now means the MCP server, not the gateway cases.)
 
 Native path: AgyWebView advertises image/* to IMEs (commitContent API 25+,
 OnReceiveContentListener API 31+) and delegates to ClipboardImageReader

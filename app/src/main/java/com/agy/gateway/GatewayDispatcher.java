@@ -16,6 +16,7 @@ public final class GatewayDispatcher {
     private final Context appContext;
     private final NotificationHandler notificationHandler;
     private final BrowserHandler browserHandler;
+    private final WebBrowserAutomationHandler webBrowserAutomationHandler;
     private final PowerHandler powerHandler;
     private final ClipboardHandler clipboardHandler;
     private final DeviceHandler deviceHandler;
@@ -27,6 +28,7 @@ public final class GatewayDispatcher {
         this.appContext = context.getApplicationContext();
         this.notificationHandler = new NotificationHandler(context);
         this.browserHandler = new BrowserHandler(context);
+        this.webBrowserAutomationHandler = new WebBrowserAutomationHandler(context);
         this.powerHandler = new PowerHandler(context);
         this.clipboardHandler = new ClipboardHandler(context);
         this.deviceHandler = new DeviceHandler(context);
@@ -51,6 +53,8 @@ public final class GatewayDispatcher {
                 return VoiceForegroundService.handleCommand(appContext, payload);
             case "open_url":
                 return browserHandler.handle(payload);
+            case "browser_auto":
+                return webBrowserAutomationHandler.handle(payload);
             case "wakelock":
                 return powerHandler.handle(payload);
             case "clipboard":
@@ -62,6 +66,8 @@ public final class GatewayDispatcher {
                 return deviceHandler.handleVibrate(payload);
             case "toast":
                 return deviceHandler.handleToast(payload);
+            case "torch":
+                return deviceHandler.handleTorch(payload);
             case "logs":
                 JSONObject logsResp = new JSONObject();
                 try {
@@ -112,6 +118,7 @@ public final class GatewayDispatcher {
     }
 
     public void releaseResources() {
+        webBrowserAutomationHandler.close();
         powerHandler.releaseAll();
         if (VoiceForegroundService.isActive()) {
             VoiceForegroundService.stop(appContext);
