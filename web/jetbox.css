@@ -3619,3 +3619,153 @@ html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="subage
 html[data-ag-compact="1"] .surface-composer-card {
   padding: 2px;
 }
+
+/* ==========================================================================
+ * Usage dashboard (fork, PR #33) — local session stats, display-only.
+ *
+ * Idea only from WhiteBr1ck/agy-powertools ("local usage dashboard"):
+ * implemented from scratch in the fork; NO powertools code used.
+ *
+ * The dashboard is a "Pemakaian" button injected right after the model
+ * selector trigger (web/src/patches/usage-dashboard/adapter.js) plus a
+ * dropdown panel. All rules are scoped under
+ * html[data-ag-usage-dashboard="1"], set by the bundle when enabled
+ * (ON by default; off via window.__AG_USAGE_DASHBOARD__ === false or
+ * localStorage ag_usage_dashboard === 'false' | '0').
+ *
+ * DATA HONESTY: the panel shows ONLY numbers counted locally from the
+ * rendered DOM (user messages, agent replies, characters sent, session
+ * duration, current model label). Token / quota / cost have NO local
+ * source in the fork, so the panel says "tidak tersedia" instead of
+ * showing numbers — no token/quota/cost value is styled or faked here.
+ *
+ * COLOURS use the app's own theme variables (--card, --foreground,
+ * --card-border, --muted-foreground from compiled_tailwind.css :root),
+ * so the panel follows light/dark like the core's own popovers.
+ * Tap targets keep the PR #32 floor: toggle and close buttons are
+ * 28px tall; stat rows are min 28px where they carry actions.
+ * The panel lives in the header, OUTSIDE [data-testid=
+ * "conversation-view"], so the compact-layout rules (PR #32) do not
+ * touch it — it must look right with compact ON and OFF alike.
+ * ========================================================================== */
+
+/* Anchor: inline-flex span right after the model trigger; positions the
+ * dropdown below the button. flex-shrink: 0 keeps the header from
+ * squeezing it away on narrow screens. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-anchor="1"] {
+  display: inline-flex;
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Toggle: same 28px height as the model trigger (h-7) so the header
+ * row stays aligned; pill shape mirrors the trigger. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-toggle="1"] {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border, rgba(127, 127, 127, 0.35));
+  background-color: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 26px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-toggle="1"]:hover {
+  background-color: rgba(127, 127, 127, 0.12);
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-toggle="1"]:focus-visible {
+  outline: 2px solid var(--primary, #007acc);
+  outline-offset: 1px;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-panel="1"][hidden] {
+  display: none;
+}
+
+/* Panel: dropdown under the toggle, right-aligned; 300px wide, capped
+ * to the viewport on phones. Theme vars so it follows light/dark. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-panel="1"] {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 300px;
+  max-width: min(86vw, 320px);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border, rgba(127, 127, 127, 0.35));
+  background-color: var(--card, var(--background, #ffffff));
+  color: var(--foreground, inherit);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 100;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+/* Panel header row: title + 28px close button. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-head="1"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  font-weight: 600;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-close="1"] {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background-color: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 28px;
+  cursor: pointer;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-close="1"]:hover {
+  background-color: rgba(127, 127, 127, 0.12);
+}
+
+/* Stat rows: label left, value right, tabular numbers so the clock
+ * does not jitter. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-list="1"] {
+  margin: 4px 0 0;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-row="1"] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-row="1"] dt {
+  color: var(--muted-foreground, inherit);
+  opacity: 0.85;
+}
+
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-row="1"] dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+/* Source footnote: the honesty label — local counts only, and
+ * token/quota/cost explicitly unavailable. */
+html[data-ag-usage-dashboard="1"] [data-ag-usage-dashboard-note="1"] {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.75;
+}

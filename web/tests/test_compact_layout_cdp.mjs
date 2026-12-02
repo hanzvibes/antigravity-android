@@ -50,7 +50,19 @@ import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const WEB = path.join(ROOT, 'web');
-const FIXTURE = '/tmp/compact-layout-fixture.html';
+// Fixture lives in /tmp (kept out of the repo); a backup copy is kept at
+// ~/workspace/antigravity-android-work/compact-layout-fixture.html
+// because /tmp is wiped on VM restarts (the original was lost that way
+// on 2026-12-03 and reconstructed from the PR #32 session record).
+const FIXTURE_CANDIDATES = [
+  '/tmp/compact-layout-fixture.html',
+  path.join(os.homedir(), 'workspace', 'antigravity-android-work', 'compact-layout-fixture.html'),
+];
+const FIXTURE = FIXTURE_CANDIDATES.find((p) => fs.existsSync(p));
+if (!FIXTURE) {
+  console.error('FATAL: fixture missing: ' + FIXTURE_CANDIDATES.join(', '));
+  process.exit(2);
+}
 
 const CHROME_CANDIDATES = [
   path.join(os.homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux/chrome'),
@@ -59,10 +71,6 @@ const CHROME_CANDIDATES = [
 const CHROME = CHROME_CANDIDATES.find((p) => fs.existsSync(p));
 if (!CHROME) {
   console.error('FATAL: no Chrome found at: ' + CHROME_CANDIDATES.join(', '));
-  process.exit(2);
-}
-if (!fs.existsSync(FIXTURE)) {
-  console.error('FATAL: fixture missing: ' + FIXTURE);
   process.exit(2);
 }
 
