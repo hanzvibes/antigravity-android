@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for MCP slices A + B (refresh #42 / PR #28 + PR #29): browser
-automation + torch, then the MCP server + seeding + skills.
+"""Tests for MCP slices A + B + C (refresh #42 / PR #28 + PR #29 + PR #30):
+browser automation + torch, then the MCP server + seeding + skills,
+then the daemon executor.
 
 Ports upstream PR #37's gateway surface onto the fork's 2.35.2 base.
 Slice A (PR #28) landed the gateway surface; slice B lands the server
-itself so the core can discover and spawn it:
+itself so the core can discover and spawn it; slice C lands the daemon
+executor so scheduled prompt-tasks execute real AI cascades instead of
+posting a fallback notification:
 
 What lands in slice B:
   * NEW env/overlay/bin/agy-mcp-android: stdio MCP server (13 tools),
@@ -30,6 +33,26 @@ What lands in slice B:
     nothing to do with the MCP spawn path — included as a trivial
     clean take because it is part of the slice per the assessment §5.
 
+What lands in slice C:
+  * env/overlay/lib/daemon/executor.py 198 -> 402 lines, verbatim
+    (fork file was byte-identical to #37 base): load_core_state
+    (reads $HOME/logs/core.state.json), _build_ssl_context
+    (loopback -> CERT_NONE, non-loopback -> default context),
+    _connect_rpc_call (Connect-Protocol-Version: 1,
+    x-codeium-csrf-token), execute_ai_prompt (StartCascade unless a
+    conversation_id is given, then SendUserCascadeMessage),
+    _build_task_env / _resolve_task_cwd (dynamic PREFIX/HOME — no
+    more hardcoded /data/user/0/com.agy/files), and _run_task_worker
+    routing prompt-only tasks to real ConnectRPC execution with an
+    argv-list notification fallback (no shell interpolation).
+  * env/overlay/bin/agy-daemon 577 -> 579 lines, verbatim (fork file
+    was byte-identical to #37 base): the cmd_task_run_now --json
+    ordering tweak (with --json, trigger first, then print the JSON
+    status line alone — no human-readable line in machine output).
+  * env/tests/test_executor.py (284 lines, 6 tests, verbatim):
+    dynamic prefix/home, ConnectRPC Start+Send, conversation reuse,
+    injection-safe fallback, shell commands with dynamic HOME/PREFIX.
+
 Security notes (asserted where statically checkable; see PR body):
   * The gateway binds loopback-only (127.0.0.1:45160) and has NO
     token/header auth anywhere — the loopback bind is the sole
@@ -50,11 +73,13 @@ Checks:
   4. Gateway is loopback-only (bind assertion) with no auth header.
   5. No mobile_bridge.js / web changes (MCP adds no JS).
   6. Slice-B surface is PRESENT (server, seeder, skills, pack_seed,
-     CoreEnvironment vars, BusInstaller); slice-C surface is absent
-     (negative control for scope: executor.py + test_executor.py).
+     CoreEnvironment vars, BusInstaller); slice-C surface is PRESENT
+     (executor ConnectRPC execution + daemon --json tweak +
+     test_executor.py).
   7. Negative controls: the same marker checks fail against the
      pre-slice bases, so the suite is not vacuous.
-  8. selftest.sh drives this suite (+ env/tests/test_mcp_android.py).
+  8. selftest.sh drives this suite (+ env/tests/test_mcp_android.py
+     and env/tests/test_executor.py).
 
 Run: python3 web/tests/test_mcp_slice.py
 (also driven by web/tests/selftest.sh)
@@ -78,6 +103,8 @@ ENV = os.path.join(ROOT, "env")
 PRE_SLICE_BASE = "0ac11406b145b36aee02245ef6db1cf4bc2196ee"
 # Pre-slice-B base: main @ 47d6de3 (PR #28 merged, before PR #29).
 PRE_SLICE_B_BASE = "47d6de31d54db1adf4d31a94f589baef19ce84bd"
+# Pre-slice-C base: main @ da03cec (PR #29 merged, before PR #30).
+PRE_SLICE_C_BASE = "da03cec5cccf8e0f1f0a8d4de4318c58047ea41d"
 
 
 def _read_app(rel):
@@ -349,16 +376,67 @@ class McpSliceATest(unittest.TestCase):
         self.assertIn('CORE_STATE_REL_PATH = "logs/core.state.json"',
                       _read_app("core/CoreProcessSupervisor.java"))
 
-    def test_slice_c_surface_absent(self):
-        # Slice C (daemon executor) must NOT have leaked into this slice.
-        self.assertFalse(os.path.exists(
-            os.path.join(ENV, "tests", "test_executor.py")))
+    def test_slice_c_surface_present(self):
+        # Slice C (daemon executor) is present.
+        test_path = os.path.join(ENV, "tests", "test_executor.py")
+        self.assertTrue(os.path.isfile(test_path))
+        with open(test_path, encoding="utf-8") as f:
+            test_src = f.read()
+        # 284 lines verbatim from #37 @ 4b233c8.
+        self.assertEqual(len(test_src.splitlines()), 284)
+        for method in ("test_no_hardcoded_com_agy_path_in_source",
+                       "test_dynamic_prefix_home_and_app_id",
+                       "test_connectrpc_ai_prompt_start_and_send",
+                       "test_connectrpc_reuses_existing_conversation_id",
+                       "test_prompt_quote_injection_safe_fallback_when_core_missing",
+                       "test_shell_command_uses_dynamic_home_and_prefix"):
+            self.assertIn("def %s(" % method, test_src)
         executor = _read_root("env/overlay/lib/daemon/executor.py")
-        self.assertNotIn("load_core_state", executor)
-        self.assertNotIn("StartCascade", executor)
-        self.assertNotIn("execute_ai_prompt", executor)
+        # 402 lines verbatim from #37 @ 4b233c8 (fork was == base).
+        self.assertEqual(len(executor.splitlines()), 402)
+        # ConnectRPC AI execution surface.
+        self.assertIn("def load_core_state(", executor)
+        self.assertIn("def _build_ssl_context(", executor)
+        self.assertIn("def _connect_rpc_call(", executor)
+        self.assertIn("def execute_ai_prompt(", executor)
+        self.assertIn('LANGUAGE_SERVER_SERVICE = '
+                      '"exa.language_server_pb.LanguageServerService"',
+                      executor)
+        self.assertIn('"StartCascade"', executor)
+        self.assertIn('"SendUserCascadeMessage"', executor)
+        self.assertIn('"Connect-Protocol-Version": "1"', executor)
+        self.assertIn('"x-codeium-csrf-token"', executor)
+        # Loopback SSL: CERT_NONE only for loopback hosts.
+        self.assertIn("ctx.verify_mode = ssl.CERT_NONE", executor)
+        self.assertIn("LOOPBACK_HOSTS", executor)
+        # Dynamic PREFIX/HOME — no hardcoded app path left.
+        self.assertNotIn("/data/user/0/com.agy/files", executor)
+        self.assertIn("def _build_task_env(", executor)
+        self.assertIn("def _resolve_task_cwd(", executor)
+        # Prompt tasks dispatch via ConnectRPC; the fallback is an
+        # argv-list notification, never a shell-interpolated string.
+        self.assertIn("dispatched_cascade_id = execute_ai_prompt(", executor)
+        self.assertIn('t["last_cascade_id"] = dispatched_cascade_id',
+                      executor)
+        self.assertIn("ConnectRPC unavailable", executor)
+        # agy-daemon 579 lines verbatim from #37 @ 4b233c8 (fork was
+        # == base): the run-now --json ordering tweak — with --json
+        # the JSON status line is printed alone, after the trigger.
         daemon = _read_root("env/overlay/bin/agy-daemon")
-        self.assertEqual(len(daemon.splitlines()), 577)
+        self.assertEqual(len(daemon.splitlines()), 579)
+        self.assertIn(
+            '    if getattr(args, "json", False):\n'
+            '        execute_action_async(target_task)\n'
+            '        print(json.dumps({"status": "triggered", '
+            '"id": target_task["id"]}))\n'
+            '    else:\n'
+            '        print(f"[agy-daemon] Triggering immediate run for '
+            'task [{target_task[\'id\']}]...")\n'
+            '        execute_action_async(target_task)',
+            daemon)
+        # The daemon still imports the same executor names.
+        self.assertIn("from daemon.executor import (", daemon)
+        self.assertIn("execute_action_async,", daemon)
 
     def test_prism_notice_intact(self):
         notice = _read_root("web/src/patches/prism/NOTICE-PRISM.md")
@@ -368,6 +446,7 @@ class McpSliceATest(unittest.TestCase):
         selftest = _read_root("web/tests/selftest.sh")
         self.assertIn("test_mcp_slice.py", selftest)
         self.assertIn("env/tests/test_mcp_android.py", selftest)
+        self.assertIn("env/tests/test_executor.py", selftest)
 
     def test_negative_control_base_lacks_slice(self):
         """The suite must fail on a tree without the slice (pre-slice base).
@@ -428,6 +507,29 @@ class McpSliceATest(unittest.TestCase):
             PRE_SLICE_B_BASE)
         self.assertIsNotNone(bus)
         self.assertNotIn("markScriptsExecutable", bus)
+
+    def test_negative_control_base_lacks_slice_c(self):
+        """The slice-C assertions must fail on the pre-slice-C base.
+
+        At main @ da03cec (PR #29 merged) there is no
+        test_executor.py, executor.py has no ConnectRPC execution,
+        and agy-daemon is still 577 lines (no --json ordering tweak).
+        """
+        self.assertIsNone(_git_show_base(
+            "env/tests/test_executor.py", PRE_SLICE_C_BASE))
+        executor = _git_show_base(
+            "env/overlay/lib/daemon/executor.py", PRE_SLICE_C_BASE)
+        self.assertIsNotNone(executor)
+        self.assertNotIn("load_core_state", executor)
+        self.assertNotIn("StartCascade", executor)
+        self.assertNotIn("execute_ai_prompt", executor)
+        self.assertNotIn("_connect_rpc_call", executor)
+        self.assertNotIn("_build_ssl_context", executor)
+        self.assertIn("/data/user/0/com.agy/files", executor)
+        daemon = _git_show_base(
+            "env/overlay/bin/agy-daemon", PRE_SLICE_C_BASE)
+        self.assertIsNotNone(daemon)
+        self.assertEqual(len(daemon.splitlines()), 577)
 
 
 if __name__ == "__main__":
