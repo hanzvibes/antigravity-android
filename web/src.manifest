@@ -52,6 +52,7 @@ src/patches/theme_sync/public-api.js
 bundle iife patches/mobile_bridge.js
 src/patches/mobile_bridge/config.js
 src/patches/mobile_bridge/composer.js
+src/patches/mobile_bridge/voice.js
 src/patches/mobile_bridge/clipboard_image.js
 src/patches/mobile_bridge/public-api.js
 

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import com.agy.core.ApprovalActionReceiver;
+import com.agy.core.VoiceForegroundService;
 import com.agy.log.CrashRecorder;
 import com.agy.log.LogRingBuffer;
 
@@ -170,6 +171,8 @@ public final class SystemGatewayServer {
                 String id = parseQueryParam(path, "id");
                 long waitMs = parseLongQueryParam(path, "wait_ms", 0L);
                 responseJson = ApprovalActionReceiver.poll(context, id, waitMs);
+            } else if ("GET".equals(method) && path.startsWith("/gateway/voice/status")) {
+                responseJson = VoiceForegroundService.getStatusJson();
             } else if ("POST".equals(method) && path.startsWith("/gateway")) {
                 String bodyStr = "";
                 if (contentLength > 0) {

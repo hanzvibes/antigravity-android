@@ -21,6 +21,12 @@
  *     pasteInterceptorInstalled guard),
  *   - getAndroid() / getNativeToken() / storage helpers.
  *
+ * Refresh #42 Slice 5 (PR #27, Voice Mode) adds the voice state keys
+ * voice.js needs (voiceDeliveries, dictating, voiceInterim,
+ * voiceServiceActive/Muted, activeVoiceSockets, activeMicTracks).
+ * Nothing else from #37's config.js is taken: no drawer/share/
+ * extra-keys/preview/remote-portal state or helpers.
+ *
  * Zero dependency on minified identifiers inside upstream main.js.
  */
 'use strict';
@@ -40,7 +46,14 @@ var state = {
   installed: false,
   lastEditable: null,
   imagePastes: 0,
-  pasteInterceptorInstalled: false
+  pasteInterceptorInstalled: false,
+  voiceDeliveries: 0,
+  dictating: false,
+  voiceInterim: '',
+  voiceServiceActive: false,
+  voiceServiceMuted: false,
+  activeVoiceSockets: [],
+  activeMicTracks: []
 };
 
 function getAndroid() {

@@ -2,6 +2,7 @@ package com.agy.gateway;
 
 import android.content.Context;
 import com.agy.core.ApprovalActionReceiver;
+import com.agy.core.VoiceForegroundService;
 import com.agy.gateway.handlers.*;
 import com.agy.log.CrashRecorder;
 import com.agy.log.LogRingBuffer;
@@ -46,6 +47,8 @@ public final class GatewayDispatcher {
                 return notificationHandler.handleSubagent(payload);
             case "approval_poll":
                 return ApprovalActionReceiver.handlePoll(appContext, payload);
+            case "voice_service":
+                return VoiceForegroundService.handleCommand(appContext, payload);
             case "open_url":
                 return browserHandler.handle(payload);
             case "wakelock":
@@ -110,5 +113,8 @@ public final class GatewayDispatcher {
 
     public void releaseResources() {
         powerHandler.releaseAll();
+        if (VoiceForegroundService.isActive()) {
+            VoiceForegroundService.stop(appContext);
+        }
     }
 }

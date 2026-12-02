@@ -26,6 +26,21 @@
  *   - window.__agMobileBridge: { __installed, deliverPastedImage,
  *     pasteImageFromClipboard, isDesktopMode, setDesktopMode, probe }.
  *
+ * Refresh #42 Slice 5 (PR #27, Voice Mode) adds, voice-only:
+ *   - installVoiceWebSocketHook() + installMicTrackObserver() in
+ *     installMobileBridge() and immediately at load (as in #37, so a
+ *     /voice/ws opened before DOMContentLoaded is still observed);
+ *   - window.__agDeliverVoiceText / __agVoiceDictationStateChanged /
+ *     __agVoiceServiceStateChanged globals, the matching
+ *     __agMobileBridge methods (deliverVoiceText, start/stopVoiceDictation,
+ *     start/stopVoiceService, setVoiceMuted, isVoiceServiceActive, ...),
+ *     and the voice fields in probe().
+ * Still NOT wired (later #37 slices): deliverSharedPayload /
+ * dispatchExtraKey / openLocalPreview / openRemotePortal, the Quick
+ * Controls drawer (mountQuickControls / syncDrawerState / showBridgeToast
+ * live in the unported controls.js — voice.js typeof-guards those calls),
+ * and the __AG_PENDING_SHARED_PAYLOAD__ drain.
+ *
  * No __AG_PENDING_SHARED_PAYLOAD__ drain: that stash belongs to the Share
  * Sheet slice. Native paste delivery guards with
  * `window.__agDeliverPastedImage && ...` (ClipboardImageReader.
@@ -48,17 +63,38 @@ function installFocusTracking() {
 function installMobileBridge() {
   if (state.installed) return;
   state.installed = true;
+  state.voiceServiceActive = isVoiceServiceActiveNative();
+  state.voiceServiceMuted = isVoiceMutedNative();
+  state.dictating = isVoiceDictatingNative();
+  installVoiceWebSocketHook();
+  installMicTrackObserver();
   installClipboardImageInterceptor();
   installFocusTracking();
 }
 
+// Install WebSocket/mic hooks immediately so early voice connections are observed.
+installVoiceWebSocketHook();
+installMicTrackObserver();
+
 // Expose the native callback hook immediately (before main.js / onUiReady).
 global.__agDeliverPastedImage = deliverPastedImage;
+global.__agDeliverVoiceText = deliverVoiceText;
+global.__agVoiceDictationStateChanged = onVoiceDictationStateChanged;
+global.__agVoiceServiceStateChanged = onVoiceServiceStateChanged;
 
 global.__agMobileBridge = {
   __installed: true,
   deliverPastedImage: deliverPastedImage,
   pasteImageFromClipboard: pasteImageFromNativeClipboard,
+  deliverVoiceText: deliverVoiceText,
+  onVoiceDictationStateChanged: onVoiceDictationStateChanged,
+  onVoiceServiceStateChanged: onVoiceServiceStateChanged,
+  startVoiceDictation: startNativeVoiceDictation,
+  stopVoiceDictation: stopNativeVoiceDictation,
+  startVoiceService: startNativeVoiceService,
+  stopVoiceService: stopNativeVoiceService,
+  setVoiceMuted: setNativeVoiceMuted,
+  isVoiceServiceActive: isVoiceServiceActiveNative,
   isDesktopMode: getDesktopModeState,
   setDesktopMode: setDesktopModeState,
   probe: function () {
@@ -66,6 +102,11 @@ global.__agMobileBridge = {
       installed: state.installed,
       imagePastes: state.imagePastes,
       pasteInterceptorInstalled: state.pasteInterceptorInstalled,
+      voiceDeliveries: state.voiceDeliveries,
+      dictating: state.dictating,
+      voiceServiceActive: state.voiceServiceActive || isVoiceServiceActiveNative(),
+      voiceServiceMuted: state.voiceServiceMuted,
+      activeVoiceSockets: state.activeVoiceSockets.length,
       desktopMode: getDesktopModeState(),
       hasComposer: !!findComposer(),
       hasAndroid: !!getAndroid()

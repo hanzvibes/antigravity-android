@@ -61,6 +61,7 @@ python3 "$ROOT/web/tests/test_stop_button.py"
 python3 "$ROOT/web/tests/test_prism_theme.py"
 python3 "$ROOT/web/tests/test_clipboard_paste.py"
 python3 "$ROOT/web/tests/test_rich_approvals.py"
+python3 "$ROOT/web/tests/test_voice_mode.py"
 
 echo "web build selftest: OK"
 python3 "$ROOT/web/tests/test_prism_picker.py"
