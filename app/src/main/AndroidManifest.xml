@@ -123,6 +123,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="com.agy.core.ApprovalActionReceiver"
+            android:exported="false" />
+
         <service
             android:name="com.agy.core.CoreServerService"
             android:exported="false"
