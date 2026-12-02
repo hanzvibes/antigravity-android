@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Tests for the Rich Approvals slice (refresh #42 Slice 4 / PR #26).
+
+Ports upstream PR #37's Rich Approvals onto the fork's 2.35.2 base,
+approvals subset only — no /swarm, no Voice Mode, no MCP, no clipboard
+paste (already merged as PR #25), no Share Sheet, no Extra-Keys.
+
+What lands:
+  * NEW ApprovalActionReceiver: BroadcastReceiver (manifest
+    exported=false) with RemoteInput inline reply; registerPending /
+    recordDecision / handlePoll / poll; decisions + comments persisted
+    in memory and files/logs/approvals.json; forwards
+    HandleCascadeUserInteraction / CancelCascadeInvocation via
+    ConnectRPC when cascade_id/interaction_id present; loopback-only
+    callback guard (isLoopbackCallbackUrl).
+  * NEW CoreEventWatcher: watches core stdout/stderr for lifecycle /
+    approval / subagent events, journals to files/.gemini/events.jsonl
+    (2 MiB cap, 240-char messages), rate-limited native notifications
+    (default 10 s, approval 5 s, subagent progress 1.5 s).
+  * NotificationHandler: approval:true / type:"tool_approval" with
+    Approve, Deny, Deny w/ Comment (RemoteInput, API 31+ FLAG_MUTABLE);
+    low-importance agy_subagents channel (subagent_notify) with
+    progress bar + Cancel action; deny_with_comment decision value.
+  * GatewayDispatcher: subagent_notify -> handleSubagent,
+    approval_poll -> ApprovalActionReceiver.handlePoll.
+  * SystemGatewayServer: GET /gateway/approval?id=...&wait_ms=... ->
+    ApprovalActionReceiver.poll; getPort() / static getActivePort();
+    client socket timeout 3 s -> 30 s; worker pool 4 -> 8 threads;
+    doc comment port 45158 -> 45160.
+  * CoreProcessSupervisor: new ctor taking CoreEventWatcher (old ctor
+    delegates); CORE_STATE_REL_PATH = "logs/core.state.json";
+    clearCoreStateFile() on stop / run-loop entry/exit / readiness
+    failure; writeCoreStateFile() on readiness.
+  * CoreServerService: constructs CoreEventWatcher, passes it to the
+    supervisor; sets PREFIX env for the daemon start/stop; clears the
+    core-state file on termination/destroy.
+  * AndroidManifest: registers ApprovalActionReceiver (exported=false).
+    No new permissions.
+
+Three-way-merge note (NotificationHandler): the fork's
+NotificationHandler.java at main @ 1e115d5 is BYTE-IDENTICAL to #37's
+base b315e3c (verified with cmp), so #37's version applies cleanly —
+there is no fork-side Java behaviour in this file to preserve. The
+fork's turn-notifier + clickable-notification behaviour does NOT live
+in this file: it lives in env/overlay/lib/daemon/scheduler.py, which
+posts via notify() -> the AgyClickableNotify DEX helper, not via
+NotificationHandler.handle(). That file is untouched by this slice
+(asserted below), and #37's postOrCancel() keeps the plain-post path
+scheduler-style callers use (same title/message/progress/ongoing
+defaults, CHANNEL_TASKS default for posts without actions or an
+approval flag, cancel action).
+
+Timeout/pool justification (SystemGatewayServer): the approval
+endpoint is a long poll — ApprovalActionReceiver.poll() blocks on a
+wait lock for up to MAX_POLL_WAIT_MS (25 s) — so the old 3 s client
+socket timeout would kill the gateway connection before the poll
+could return; 30 s covers the max wait. Each long poll occupies one
+pool thread for up to 25 s, so 4 threads would starve all other
+gateway traffic during concurrent polls; 8 gives headroom.
+getActivePort() exists because CoreProcessSupervisor.writeCoreStateFile
+records gateway_port in core.state.json, which
+ApprovalActionReceiver.loadCoreEndpoint() reads back.
+
+Excluded (Voice / MCP / share — asserted absent below):
+  * GET /gateway/voice/status + VoiceForegroundService (Voice slice).
+  * RECORD_AUDIO / MODIFY_AUDIO_SETTINGS permissions (Voice slice).
+  * ShareReceiverActivity (share-sheet / MCP slice).
+  * GatewayDispatcher voice_service / browser_auto / torch cases:
+    voice_service needs VoiceForegroundService, browser_auto needs the
+    MCP WebBrowserAutomationHandler, and torch needs a
+    DeviceHandler.handleTorch that does not exist in the fork — none
+    of them is approvals.
+  * The word "swarm" still appears in CoreEventWatcher /
+    NotificationHandler only as core-stdout marker strings
+    ("[swarm:start]" etc.) and a channel description — matching the
+    core's own subagent/swarm log lines, not the /swarm UI slice.
+
+RPC verification (done by hand, not in this suite — it needs the
+216 MB core binary): both ConnectRPC names were verified against
+the fork's 2.35.2 language server by running strings over
+build/staging/assets/runtime/bin/liblanguage_server.so
+(CORE_VERSION=2.35.2 per modules/core/spec/version.env): the full
+path /exa.language_server_pb.LanguageServerService/
+HandleCascadeUserInteraction and .../CancelCascadeInvocation are
+both present, plus the HandleCascadeUserInteractionRequest/Response
+and CancelCascadeInvocationRequest/Response proto symbols. The URL
+ApprovalActionReceiver builds (baseUrl + "/" +
+"exa.language_server_pb.LanguageServerService" + "/" + method)
+matches those registered paths exactly.
+
+Checks:
+  1. New files exist with their key markers.
+  2. Modified files carry the approvals hunks (and only those hunks
+     where #37 mixed slices — see the absence checks).
+  3. Voice / MCP / share pieces are absent from the slice files.
+  4. The fork's plain-notification behaviour + turn-notifier
+     (scheduler.py) survived.
+  5. Negative control: the same marker checks fail against main
+     (pre-slice) file contents, so the suite is not vacuous.
+  6. selftest.sh drives this suite.
+
+Run: python3 web/tests/test_rich_approvals.py
+(also driven by web/tests/selftest.sh)
+"""
+
+import os
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+WEB = os.path.join(ROOT, "web")
+APP = os.path.join(ROOT, "app", "src", "main", "java", "com", "agy")
+ENV = os.path.join(ROOT, "env", "overlay", "lib", "daemon")
+
+
+def _read_app(rel):
+    with open(os.path.join(APP, rel), encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
+
+def _read_root(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
+
+def _git_show_main(rel):
+    """File contents at fork main (pre-slice); None if absent there."""
+    proc = subprocess.run(
+        ["git", "show", "main:%s" % rel],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+class RichApprovalsTest(unittest.TestCase):
+    def test_approval_action_receiver(self):
+        recv = _read_app("core/ApprovalActionReceiver.java")
+        self.assertIn("class ApprovalActionReceiver extends BroadcastReceiver", recv)
+        self.assertIn("ACTION_APPROVAL_DECISION", recv)
+        self.assertIn("KEY_APPROVAL_COMMENT", recv)
+        self.assertIn("RemoteInput", recv)
+        self.assertIn("APPROVALS_REL_PATH = \"logs/approvals.json\"", recv)
+        self.assertIn("public static void registerPending(", recv)
+        self.assertIn("public static ApprovalRecord recordDecision(", recv)
+        self.assertIn("public static JSONObject handlePoll(", recv)
+        self.assertIn("public static JSONObject poll(", recv)
+        self.assertIn("MAX_POLL_WAIT_MS = 25000L", recv)
+        self.assertIn("static boolean isLoopbackCallbackUrl(", recv)
+        self.assertIn("LANGUAGE_SERVER_SERVICE = \"exa.language_server_pb.LanguageServerService\"",
+                      recv)
+        self.assertIn("HandleCascadeUserInteraction", recv)
+        self.assertIn("CancelCascadeInvocation", recv)
+        self.assertIn("postConnectRpc", recv)
+        self.assertIn("CoreEventWatcher.appendEventLine", recv)
+        self.assertIn("agent.approval.decided", recv)
+        self.assertIn("CoreProcessSupervisor.CORE_STATE_REL_PATH", recv)
+
+    def test_core_event_watcher(self):
+        watcher = _read_app("core/CoreEventWatcher.java")
+        self.assertIn("public final class CoreEventWatcher", watcher)
+        self.assertIn("public void handleStreamLine(", watcher)
+        self.assertIn("public static void appendEventLine(", watcher)
+        self.assertIn(".gemini", watcher)
+        self.assertIn("events.jsonl", watcher)
+        self.assertIn("MAX_EVENTS_FILE_BYTES = 2L * 1024L * 1024L", watcher)
+        self.assertIn("MAX_MESSAGE_CHARS = 240", watcher)
+        self.assertIn("DEFAULT_COOLDOWN_MS = 10_000L", watcher)
+        self.assertIn("APPROVAL_COOLDOWN_MS = 5_000L", watcher)
+        self.assertIn("SUBAGENT_PROGRESS_COOLDOWN_MS = 1_500L", watcher)
+        self.assertIn("[approval:request]", watcher)
+        self.assertIn("ANTIGRAVITY_APPROVAL_REQUIRED", watcher)
+        self.assertIn("handleSubagent", watcher)
+        self.assertIn("agent.approval.requested", watcher)
+        # No Voice/MCP dependency: the watcher only talks to the
+        # notification handler + the event journal.
+        self.assertNotIn("VoiceForegroundService", watcher)
+        self.assertNotIn("WebBrowserAutomationHandler", watcher)
+
+    def test_notification_handler_approvals(self):
+        handler = _read_app("gateway/handlers/NotificationHandler.java")
+        self.assertIn("CHANNEL_SUBAGENTS = \"agy_subagents\"", handler)
+        self.assertIn("public JSONObject handleSubagent(", handler)
+        self.assertIn("\"tool_approval\"", handler)
+        self.assertIn("deny_with_comment", handler)
+        self.assertIn("FLAG_MUTABLE", handler)
+        self.assertIn("RemoteInput", handler)
+        self.assertIn("buildDefaultToolApprovalActions", handler)
+        self.assertIn("\"Approve\"", handler)
+        self.assertIn("\"Deny w/ Comment\"", handler)
+        self.assertIn("ApprovalActionReceiver.registerPending(", handler)
+        self.assertIn("ACTION_APPROVAL_DECISION", handler)
+        self.assertIn("Antigravity Subagents", handler)
+        self.assertIn("IMPORTANCE_LOW", handler)
+        # Subagent cancel flows through the same receiver.
+        self.assertIn("cancel_subagent", handler)
+
+    def test_fork_notification_behaviour_preserved(self):
+        """The pre-slice plain-post path + the turn-notifier survived.
+
+        Fork main's NotificationHandler.java == #37 base b315e3c
+        (byte-identical, cmp-verified), so the merge keeps the base
+        handle() behaviour: plain posts still default to CHANNEL_TASKS
+        with the same title/message/progress/ongoing handling and the
+        cancel action. The turn-notifier itself lives in scheduler.py
+        (notify() -> AgyClickableNotify DEX helper), which this slice
+        does not touch — assert it is unmodified and intact.
+        """
+        handler = _read_app("gateway/handlers/NotificationHandler.java")
+        self.assertIn("public JSONObject handle(JSONObject payload)", handler)
+        self.assertIn("CHANNEL_TASKS", handler)
+        self.assertIn("\"cancel\".equalsIgnoreCase(action)", handler)
+        self.assertIn("setContentTitle(title)", handler)
+        self.assertIn("setProgress(", handler)
+        self.assertIn("setOngoing(ongoing)", handler)
+        self.assertIn("setAutoCancel(!ongoing)", handler)
+        self.assertIn("String defaultChannel = (isToolApproval || hasActions)"
+                      " ? CHANNEL_ALERTS : CHANNEL_TASKS;", handler)
+        proc = subprocess.run(
+            ["git", "status", "--short", "env/overlay/lib/daemon/scheduler.py"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.stdout.strip(), "",
+                         "scheduler.py must be untouched by this slice")
+        with open(os.path.join(ENV, "scheduler.py"), encoding="utf-8") as f:
+            scheduler = f.read()
+        self.assertIn("def _post_gateway_notification(", scheduler)
+        self.assertIn("notify(title, message, tag=tag)", scheduler)
+        self.assertIn("notified_steps", scheduler)
+        self.assertIn("ask_question", scheduler)
+
+    def test_gateway_dispatcher_wiring(self):
+        disp = _read_app("gateway/GatewayDispatcher.java")
+        self.assertIn("import com.agy.core.ApprovalActionReceiver;", disp)
+        self.assertIn("case \"subagent_notify\":", disp)
+        self.assertIn("return notificationHandler.handleSubagent(payload);", disp)
+        self.assertIn("case \"approval_poll\":", disp)
+        self.assertIn("return ApprovalActionReceiver.handlePoll(appContext, payload);",
+                      disp)
+        self.assertIn("private final Context appContext;", disp)
+        # Other #37 slices must NOT have leaked in.
+        self.assertNotIn("VoiceForegroundService", disp)
+        self.assertNotIn("voice_service", disp)
+        self.assertNotIn("WebBrowserAutomationHandler", disp)
+        self.assertNotIn("browser_auto", disp)
+        self.assertNotIn("\"torch\"", disp)
+
+    def test_gateway_server_approval_endpoint(self):
+        server = _read_app("gateway/SystemGatewayServer.java")
+        self.assertIn("/gateway/approval", server)
+        self.assertIn("parseQueryParam(path, \"id\")", server)
+        self.assertIn("parseLongQueryParam(path, \"wait_ms\", 0L)", server)
+        self.assertIn("ApprovalActionReceiver.poll(context, id, waitMs)", server)
+        self.assertIn("public int getPort()", server)
+        self.assertIn("public static int getActivePort()", server)
+        self.assertIn("CLIENT_SOCKET_TIMEOUT_MS = 30_000", server)
+        self.assertIn("client.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS)", server)
+        self.assertIn("newFixedThreadPool(8)", server)
+        self.assertIn("127.0.0.1:45160", server)
+        self.assertIn("private static String parseQueryParam(", server)
+        self.assertIn("private static long parseLongQueryParam(", server)
+        # Voice endpoint + Voice service must be absent.
+        self.assertNotIn("/gateway/voice/status", server)
+        self.assertNotIn("VoiceForegroundService", server)
+        self.assertNotIn("setSoTimeout(3000)", server)
+        self.assertNotIn("newFixedThreadPool(4)", server)
+
+    def test_core_supervisor_and_service(self):
+        sup = _read_app("core/CoreProcessSupervisor.java")
+        self.assertIn("CORE_STATE_REL_PATH = \"logs/core.state.json\"", sup)
+        self.assertIn("private final CoreEventWatcher coreEventWatcher;", sup)
+        self.assertIn("CoreEventWatcher coreEventWatcher,", sup)
+        self.assertIn("new CoreEventWatcher(context)", sup)
+        self.assertIn("public static void clearCoreStateFile(", sup)
+        self.assertIn("static void writeCoreStateFile(", sup)
+        self.assertIn("SystemGatewayServer.getActivePort()", sup)
+        self.assertIn("coreEventWatcher.handleStreamLine(line)", sup)
+        self.assertIn("clearCoreStateFile(appContext.getFilesDir())", sup)
+        self.assertNotIn("VoiceForegroundService", sup)
+        svc = _read_app("core/CoreServerService.java")
+        self.assertIn("private CoreEventWatcher coreEventWatcher;", svc)
+        self.assertIn("coreEventWatcher = new CoreEventWatcher(this);", svc)
+        self.assertIn("CoreProcessSupervisor(this, runtime, openUrlWatcher,"
+                      " coreEventWatcher, logBuffer,", svc)
+        self.assertIn("pb.environment().put(\"PREFIX\",", svc)
+        self.assertIn("CoreProcessSupervisor.clearCoreStateFile(getFilesDir());", svc)
+
+    def test_manifest_receiver_no_new_permissions(self):
+        manifest = _read_root("app/src/main/AndroidManifest.xml")
+        self.assertIn("com.agy.core.ApprovalActionReceiver", manifest)
+        self.assertIn("android:exported=\"false\"", manifest)
+        # Voice-only permissions + Voice service + Share Sheet activity
+        # belong to later slices and must not be here.
+        self.assertNotIn("RECORD_AUDIO", manifest)
+        self.assertNotIn("MODIFY_AUDIO_SETTINGS", manifest)
+        self.assertNotIn("VoiceForegroundService", manifest)
+        self.assertNotIn("ShareReceiverActivity", manifest)
+        # The receiver block itself is exported=false (grep the block).
+        idx = manifest.index("com.agy.core.ApprovalActionReceiver")
+        block = manifest[max(0, idx - 120):idx + 120]
+        self.assertIn("android:exported=\"false\"", block)
+
+    def test_prism_notice_intact(self):
+        notice = _read_root("web/src/patches/prism/NOTICE-PRISM.md")
+        self.assertIn("GPL-3.0", notice)
+
+    def test_selftest_wiring(self):
+        selftest = _read_root("web/tests/selftest.sh")
+        self.assertIn("test_rich_approvals.py", selftest)
+
+    def test_negative_control_main_lacks_slice(self):
+        """The suite must fail on a tree without the slice (main).
+
+        ApprovalActionReceiver / CoreEventWatcher do not exist at main,
+        the approval endpoint / gateway commands / watcher wiring are
+        absent, and the manifest has no ApprovalActionReceiver.
+        """
+        self.assertIsNone(
+            _git_show_main("app/src/main/java/com/agy/core/ApprovalActionReceiver.java"))
+        self.assertIsNone(
+            _git_show_main("app/src/main/java/com/agy/core/CoreEventWatcher.java"))
+        main_server = _git_show_main(
+            "app/src/main/java/com/agy/gateway/SystemGatewayServer.java")
+        self.assertIsNotNone(main_server)
+        self.assertNotIn("/gateway/approval", main_server)
+        self.assertNotIn("getActivePort", main_server)
+        main_disp = _git_show_main(
+            "app/src/main/java/com/agy/gateway/GatewayDispatcher.java")
+        self.assertIsNotNone(main_disp)
+        self.assertNotIn("approval_poll", main_disp)
+        self.assertNotIn("subagent_notify", main_disp)
+        main_handler = _git_show_main(
+            "app/src/main/java/com/agy/gateway/handlers/NotificationHandler.java")
+        self.assertIsNotNone(main_handler)
+        self.assertNotIn("tool_approval", main_handler)
+        self.assertNotIn("agy_subagents", main_handler)
+        main_manifest = _git_show_main("app/src/main/AndroidManifest.xml")
+        self.assertIsNotNone(main_manifest)
+        self.assertNotIn("ApprovalActionReceiver", main_manifest)
+        main_sup = _git_show_main(
+            "app/src/main/java/com/agy/core/CoreProcessSupervisor.java")
+        self.assertIsNotNone(main_sup)
+        self.assertNotIn("CoreEventWatcher", main_sup)
+        self.assertNotIn("core.state.json", main_sup)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
