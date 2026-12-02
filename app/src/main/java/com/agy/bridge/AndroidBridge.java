@@ -3,6 +3,7 @@ package com.agy.bridge;
 import android.content.Context;
 import android.webkit.JavascriptInterface;
 
+import com.agy.core.VoiceForegroundService;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.ThemeManager;
@@ -47,6 +48,15 @@ public final class AndroidBridge {
     public void onUiReady(String token) {
         if (matchesNativeBridgeToken(token)) {
             ui.onUiReady();
+            final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+            if (act != null) {
+                act.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        act.onWebUiReady();
+                    }
+                });
+            }
         }
     }
 
@@ -98,6 +108,91 @@ public final class AndroidBridge {
     @JavascriptInterface
     public void setDesktopMode(boolean enabled) {
         ui.setDesktopMode(enabled);
+    }
+
+    // Refresh #42 Slice 5 (PR #27, Voice Mode only): the voice methods of
+    // upstream PR #37's AndroidBridge. Nothing else from #37's +179/-2 hunk
+    // is taken here — extra-keys / preview / remote-portal methods belong
+    // to later slices. The start/stop/mute calls are token-gated (they
+    // start a foreground mic service); the is* getters only report state,
+    // like #37's hasClipboardImage, so they need no token.
+    @JavascriptInterface
+    public boolean startVoiceDictation(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act == null) {
+            return false;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.startVoiceDictation();
+            }
+        });
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean stopVoiceDictation(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act == null) {
+            return false;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.stopVoiceDictation();
+            }
+        });
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean isVoiceDictating() {
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        return act != null && act.isVoiceDictating();
+    }
+
+    @JavascriptInterface
+    public boolean startVoiceService(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        VoiceForegroundService.start(appContext);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean stopVoiceService(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        VoiceForegroundService.stop(appContext);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean setVoiceMuted(String token, boolean muted) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        VoiceForegroundService.setMuted(appContext, muted);
+        return true;
+    }
+
+    @JavascriptInterface
+    public boolean isVoiceServiceActive() {
+        return VoiceForegroundService.isActive();
+    }
+
+    @JavascriptInterface
+    public boolean isVoiceMuted() {
+        return VoiceForegroundService.isMuted();
     }
 
     // Refresh #42 Slice 3 (PR #25, clipboard paste only): the clipboard

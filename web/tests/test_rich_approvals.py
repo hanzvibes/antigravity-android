@@ -2,8 +2,13 @@
 """Tests for the Rich Approvals slice (refresh #42 Slice 4 / PR #26).
 
 Ports upstream PR #37's Rich Approvals onto the fork's 2.35.2 base,
-approvals subset only — no /swarm, no Voice Mode, no MCP, no clipboard
+approvals subset only — no /swarm, no MCP, no clipboard
 paste (already merged as PR #25), no Share Sheet, no Extra-Keys.
+(Voice Mode landed later as refresh #42 Slice 5 / PR #27, so the
+voice-absence guards this suite originally carried are superseded —
+see the PR #27 notes in test_gateway_dispatcher_wiring,
+test_gateway_server_approval_endpoint and
+test_manifest_receiver_and_voice_service.)
 
 What lands:
   * NEW ApprovalActionReceiver: BroadcastReceiver (manifest
@@ -61,15 +66,17 @@ getActivePort() exists because CoreProcessSupervisor.writeCoreStateFile
 records gateway_port in core.state.json, which
 ApprovalActionReceiver.loadCoreEndpoint() reads back.
 
-Excluded (Voice / MCP / share — asserted absent below):
-  * GET /gateway/voice/status + VoiceForegroundService (Voice slice).
-  * RECORD_AUDIO / MODIFY_AUDIO_SETTINGS permissions (Voice slice).
+Excluded (MCP / share — asserted absent below):
   * ShareReceiverActivity (share-sheet / MCP slice).
-  * GatewayDispatcher voice_service / browser_auto / torch cases:
-    voice_service needs VoiceForegroundService, browser_auto needs the
-    MCP WebBrowserAutomationHandler, and torch needs a
-    DeviceHandler.handleTorch that does not exist in the fork — none
-    of them is approvals.
+  * GatewayDispatcher browser_auto / torch cases:
+    browser_auto needs the MCP WebBrowserAutomationHandler, and torch
+    needs a DeviceHandler.handleTorch that does not exist in the fork —
+    neither of them is approvals.
+  * (Voice Mode was excluded here when this suite was written, but it
+    landed later as refresh #42 Slice 5 / PR #27: GET
+    /gateway/voice/status + VoiceForegroundService + the voice_service
+    gateway case + RECORD_AUDIO / MODIFY_AUDIO_SETTINGS are expected
+    now — see the PR #27 notes at the tests below.)
   * The word "swarm" still appears in CoreEventWatcher /
     NotificationHandler only as core-stdout marker strings
     ("[swarm:start]" etc.) and a channel description — matching the
@@ -92,7 +99,8 @@ Checks:
   1. New files exist with their key markers.
   2. Modified files carry the approvals hunks (and only those hunks
      where #37 mixed slices — see the absence checks).
-  3. Voice / MCP / share pieces are absent from the slice files.
+  3. MCP / share pieces are absent from the slice files (Voice pieces
+     are expected since PR #27 — see the notes at those tests).
   4. The fork's plain-notification behaviour + turn-notifier
      (scheduler.py) survived.
   5. Negative control: the same marker checks fail against main
@@ -113,6 +121,13 @@ WEB = os.path.join(ROOT, "web")
 APP = os.path.join(ROOT, "app", "src", "main", "java", "com", "agy")
 ENV = os.path.join(ROOT, "env", "overlay", "lib", "daemon")
 
+# Pre-slice base: main @ 1e115d5 (PR #25 merged, before PR #26). The
+# negative control pins this SHA instead of the moving `main` branch:
+# once PR #26 merged, `main` itself contains the slice, so comparing
+# against `main` would fail forever. Same pattern as test_voice_mode.py
+# (which pins 4ccc3c5, the pre-Voice base).
+PRE_SLICE_BASE = "1e115d5942e0134610dc509a75fddcd14440dcbd"
+
 
 def _read_app(rel):
     with open(os.path.join(APP, rel), encoding="utf-8", errors="ignore") as f:
@@ -124,10 +139,10 @@ def _read_root(rel):
         return f.read()
 
 
-def _git_show_main(rel):
-    """File contents at fork main (pre-slice); None if absent there."""
+def _git_show_base(rel):
+    """File contents at the pre-slice base; None if absent there."""
     proc = subprocess.run(
-        ["git", "show", "main:%s" % rel],
+        ["git", "show", "%s:%s" % (PRE_SLICE_BASE, rel)],
         cwd=ROOT, capture_output=True, text=True,
     )
     return proc.stdout if proc.returncode == 0 else None
@@ -238,9 +253,11 @@ class RichApprovalsTest(unittest.TestCase):
         self.assertIn("return ApprovalActionReceiver.handlePoll(appContext, payload);",
                       disp)
         self.assertIn("private final Context appContext;", disp)
-        # Other #37 slices must NOT have leaked in.
-        self.assertNotIn("VoiceForegroundService", disp)
-        self.assertNotIn("voice_service", disp)
+        # MCP slices must NOT have leaked in. (The voice_service case
+        # was excluded here when this suite was written, but Voice Mode
+        # landed later as PR #27 — it is expected now; the voice suite
+        # owns its markers.)
+        self.assertIn("case \"voice_service\":", disp)
         self.assertNotIn("WebBrowserAutomationHandler", disp)
         self.assertNotIn("browser_auto", disp)
         self.assertNotIn("\"torch\"", disp)
@@ -259,9 +276,9 @@ class RichApprovalsTest(unittest.TestCase):
         self.assertIn("127.0.0.1:45160", server)
         self.assertIn("private static String parseQueryParam(", server)
         self.assertIn("private static long parseLongQueryParam(", server)
-        # Voice endpoint + Voice service must be absent.
-        self.assertNotIn("/gateway/voice/status", server)
-        self.assertNotIn("VoiceForegroundService", server)
+        # Voice endpoint landed later as PR #27; it is expected now.
+        self.assertIn("/gateway/voice/status", server)
+        self.assertIn("VoiceForegroundService", server)
         self.assertNotIn("setSoTimeout(3000)", server)
         self.assertNotIn("newFixedThreadPool(4)", server)
 
@@ -285,15 +302,15 @@ class RichApprovalsTest(unittest.TestCase):
         self.assertIn("pb.environment().put(\"PREFIX\",", svc)
         self.assertIn("CoreProcessSupervisor.clearCoreStateFile(getFilesDir());", svc)
 
-    def test_manifest_receiver_no_new_permissions(self):
+    def test_manifest_receiver_and_voice_service(self):
         manifest = _read_root("app/src/main/AndroidManifest.xml")
         self.assertIn("com.agy.core.ApprovalActionReceiver", manifest)
         self.assertIn("android:exported=\"false\"", manifest)
-        # Voice-only permissions + Voice service + Share Sheet activity
-        # belong to later slices and must not be here.
-        self.assertNotIn("RECORD_AUDIO", manifest)
-        self.assertNotIn("MODIFY_AUDIO_SETTINGS", manifest)
-        self.assertNotIn("VoiceForegroundService", manifest)
+        # Voice service + permissions landed later as PR #27; expected now.
+        self.assertIn("RECORD_AUDIO", manifest)
+        self.assertIn("MODIFY_AUDIO_SETTINGS", manifest)
+        self.assertIn("VoiceForegroundService", manifest)
+        # Share Sheet activity belongs to a later slice.
         self.assertNotIn("ShareReceiverActivity", manifest)
         # The receiver block itself is exported=false (grep the block).
         idx = manifest.index("com.agy.core.ApprovalActionReceiver")
@@ -308,36 +325,37 @@ class RichApprovalsTest(unittest.TestCase):
         selftest = _read_root("web/tests/selftest.sh")
         self.assertIn("test_rich_approvals.py", selftest)
 
-    def test_negative_control_main_lacks_slice(self):
-        """The suite must fail on a tree without the slice (main).
+    def test_negative_control_base_lacks_slice(self):
+        """The suite must fail on a tree without the slice (pre-slice base).
 
-        ApprovalActionReceiver / CoreEventWatcher do not exist at main,
-        the approval endpoint / gateway commands / watcher wiring are
-        absent, and the manifest has no ApprovalActionReceiver.
+        ApprovalActionReceiver / CoreEventWatcher do not exist at the
+        pre-slice base, the approval endpoint / gateway commands /
+        watcher wiring are absent, and the manifest has no
+        ApprovalActionReceiver.
         """
         self.assertIsNone(
-            _git_show_main("app/src/main/java/com/agy/core/ApprovalActionReceiver.java"))
+            _git_show_base("app/src/main/java/com/agy/core/ApprovalActionReceiver.java"))
         self.assertIsNone(
-            _git_show_main("app/src/main/java/com/agy/core/CoreEventWatcher.java"))
-        main_server = _git_show_main(
+            _git_show_base("app/src/main/java/com/agy/core/CoreEventWatcher.java"))
+        main_server = _git_show_base(
             "app/src/main/java/com/agy/gateway/SystemGatewayServer.java")
         self.assertIsNotNone(main_server)
         self.assertNotIn("/gateway/approval", main_server)
         self.assertNotIn("getActivePort", main_server)
-        main_disp = _git_show_main(
+        main_disp = _git_show_base(
             "app/src/main/java/com/agy/gateway/GatewayDispatcher.java")
         self.assertIsNotNone(main_disp)
         self.assertNotIn("approval_poll", main_disp)
         self.assertNotIn("subagent_notify", main_disp)
-        main_handler = _git_show_main(
+        main_handler = _git_show_base(
             "app/src/main/java/com/agy/gateway/handlers/NotificationHandler.java")
         self.assertIsNotNone(main_handler)
         self.assertNotIn("tool_approval", main_handler)
         self.assertNotIn("agy_subagents", main_handler)
-        main_manifest = _git_show_main("app/src/main/AndroidManifest.xml")
+        main_manifest = _git_show_base("app/src/main/AndroidManifest.xml")
         self.assertIsNotNone(main_manifest)
         self.assertNotIn("ApprovalActionReceiver", main_manifest)
-        main_sup = _git_show_main(
+        main_sup = _git_show_base(
             "app/src/main/java/com/agy/core/CoreProcessSupervisor.java")
         self.assertIsNotNone(main_sup)
         self.assertNotIn("CoreEventWatcher", main_sup)

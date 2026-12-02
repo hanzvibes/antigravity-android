@@ -2,8 +2,13 @@
 """Tests for the clipboard paste slice (refresh #42 Slice 3 / PR #25).
 
 Ports upstream PR #37's clipboard image paste onto the fork's 2.35.2 base,
-clipboard subset only — no /swarm, no Voice, no Rich Approvals, no MCP,
-no Share Sheet, no Extra-Keys, no Quick Controls.
+clipboard subset only — no /swarm, no Rich Approvals, no MCP,
+no Share Sheet, no Extra-Keys, no Quick Controls. (Voice Mode landed
+later as refresh #42 Slice 5 / PR #27, so the voice-absence guards this
+suite originally carried are superseded — see the PR #27 notes in
+test_source_fragments_carry_paste_markers,
+test_generated_bundle_carry_markers_voice_present_share_absent and
+test_manifest_and_index_wiring.)
 
 Native path: AgyWebView advertises image/* to IMEs (commitContent API 25+,
 OnReceiveContentListener API 31+) and delegates to ClipboardImageReader
@@ -46,7 +51,7 @@ Fail-closed wiring: the build must fail loudly if the bundle or its
 index.html reference goes missing — selftest.sh asserts both (see
 test_selftest_wiring below, which re-checks the same markers), and
 this suite asserts the bundle carries the paste markers and none of
-the voice/controls wiring.
+the share/controls wiring. (Voice wiring IS present now — PR #27.)
 
 Checks:
   1. The node harness (test_clipboard_paste.mjs) proves the mechanisms
@@ -55,10 +60,11 @@ Checks:
      drop and file-input fallbacks, empty / non-image clipboard,
      invalid base64, object payload, install guard.
   2. Source fragments + generated bundle carry the paste markers, and
-     the bundle carries none of the voice/controls wiring (code-form
+     the bundle carries none of the share/controls wiring (code-form
      assertions — the explanatory header comments in public-api.js name
      the dropped #37 functions, so assertions use the call form
-     "name();" / "name(" which comments do not contain).
+     "name();" / "name(" which comments do not contain). Voice wiring
+     is present since PR #27 (see the renamed test below).
   3. web/src.manifest lists the mobile_bridge bundle (clipboard
      fragments only) and index.html references it after theme_sync.js
      and before bridge.core.js.
@@ -115,40 +121,46 @@ class ClipboardPasteTest(unittest.TestCase):
         self.assertIn("__installed", config)
         self.assertIn("function getAndroid(", config)
         self.assertIn("function getNativeToken(", config)
-        # Trimmed config: no voice/share/extra-keys/preview state or helpers
+        # Trimmed config: no share/extra-keys/preview state or helpers
         # (assert on code forms — the header comment names the dropped
         # #37 helpers, so bare names would false-positive).
         self.assertNotIn("var PREVIEW_PRESETS", config)
         self.assertNotIn("function triggerLocalPreview(", config)
         self.assertNotIn("function triggerRemotePortal(", config)
         self.assertNotIn("function getExtraKeysState(", config)
-        self.assertNotIn("voiceDeliveries:", config)
         self.assertNotIn("pendingShare:", config)
+        # PR #27 (Voice Mode) added the voice state keys to this config;
+        # they are expected now, not a paste-slice leak.
+        self.assertIn("voiceDeliveries:", config)
+        self.assertIn("voiceServiceActive:", config)
+        self.assertIn("activeVoiceSockets:", config)
         public_api = _read_web("src/patches/mobile_bridge/public-api.js")
         self.assertIn("__agDeliverPastedImage = deliverPastedImage;", public_api)
         self.assertIn("installClipboardImageInterceptor();", public_api)
         self.assertIn("installFocusTracking();", public_api)
         self.assertIn("pasteImageFromClipboard: pasteImageFromNativeClipboard,", public_api)
 
-    def test_generated_bundle_carry_markers_no_voice_wiring(self):
+    def test_generated_bundle_carry_markers_voice_present_share_absent(self):
         bundle = _read_web("generated/patches/mobile_bridge.js")
         self.assertIn("__agDeliverPastedImage", bundle)
         self.assertIn("installClipboardImageInterceptor", bundle)
         self.assertIn("pasteImageFromNativeClipboard", bundle)
         self.assertIn("function findComposer(", bundle)
         self.assertIn('[data-media-drop-scope]', bundle)
-        # Clipboard-only: none of #37's voice/controls/share wiring may
-        # appear as code (header comments name the dropped functions, so
-        # assert on the call form, which comments do not contain).
-        self.assertNotIn("installVoiceWebSocketHook();", bundle)
-        self.assertNotIn("installMicTrackObserver();", bundle)
+        # PR #27 (Voice Mode) landed after this slice: the voice wiring
+        # is expected in the bundle now. What must still be absent is
+        # the share/controls/preview/portal wiring (code-form asserts —
+        # header comments name the dropped functions, so assert on the
+        # call form, which comments do not contain).
+        self.assertIn("installVoiceWebSocketHook();", bundle)
+        self.assertIn("installMicTrackObserver();", bundle)
+        self.assertIn("__agDeliverVoiceText", bundle)
         self.assertNotIn("mountQuickControls();", bundle)
-        self.assertNotIn("deliverSharedPayload(", bundle)
         self.assertNotIn("dispatchExtraKey(", bundle)
-        self.assertNotIn("deliverVoiceText(", bundle)
-        self.assertNotIn("startVoiceDictation(", bundle)
         self.assertNotIn("openLocalPreview(", bundle)
         self.assertNotIn("openRemotePortal(", bundle)
+        self.assertNotIn("function deliverSharedPayload(", bundle)
+        self.assertNotIn("function mountQuickControls(", bundle)
 
     def test_manifest_and_index_wiring(self):
         manifest = _read_web("src.manifest")
@@ -157,8 +169,11 @@ class ClipboardPasteTest(unittest.TestCase):
         self.assertIn("src/patches/mobile_bridge/composer.js", manifest)
         self.assertIn("src/patches/mobile_bridge/clipboard_image.js", manifest)
         self.assertIn("src/patches/mobile_bridge/public-api.js", manifest)
-        # Clipboard subset only: no voice/controls/share/extra_keys fragments.
-        self.assertNotIn("mobile_bridge/voice.js", manifest)
+        # Clipboard subset + voice (PR #27) fragments; no
+        # controls/share/extra_keys fragments.
+        self.assertIn("mobile_bridge/voice.js", manifest)
+        self.assertLess(manifest.index("mobile_bridge/voice.js"),
+                        manifest.index("mobile_bridge/clipboard_image.js"))
         self.assertNotIn("mobile_bridge/controls.js", manifest)
         self.assertNotIn("mobile_bridge/share.js", manifest)
         self.assertNotIn("mobile_bridge/extra_keys.js", manifest)
