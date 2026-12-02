@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
-"""Tests for the MCP slice A (refresh #42 / PR #28): browser automation + torch.
+"""Tests for MCP slices A + B (refresh #42 / PR #28 + PR #29): browser
+automation + torch, then the MCP server + seeding + skills.
 
-Ports upstream PR #37's gateway surface onto the fork's 2.35.2 base,
-slice A only — no MCP server (slice B: agy-mcp-android, seeding,
-skills), no daemon executor (slice C), no /swarm, no Share Sheet,
-no Extra-Keys, no Local Preview, no Remote Portal.
+Ports upstream PR #37's gateway surface onto the fork's 2.35.2 base.
+Slice A (PR #28) landed the gateway surface; slice B lands the server
+itself so the core can discover and spawn it:
 
-What lands:
-  * NEW WebBrowserAutomationHandler: offscreen WebView automation
-    backing the `android_browser_automate` tool's 8 actions
-    (navigate, eval, click, type, get_text, screenshot,
-    console_logs, close). 814 lines, verbatim from #37 @ 4b233c8.
-  * GatewayDispatcher: +7 lines / 5 hunks (handler field + ctor
-    init, `case "browser_auto"`, `case "torch"`, close() in
-    releaseResources() — first, before wakelocks and the voice stop).
-    Three-way merge: the fork's approvals (subagent_notify,
-    approval_poll) and voice (voice_service) cases are preserved.
-  * DeviceHandler.handleTorch (+24 lines, verbatim; fork file was
-    byte-identical to #37 base): parses `enabled` / `state`
-    (on/off/1/0/true/false) and calls the pre-existing
-    TorchReceiver.setTorchMode. No new torch implementation.
-    CAMERA permission + receiver registration already in the fork
-    manifest.
+What lands in slice B:
+  * NEW env/overlay/bin/agy-mcp-android: stdio MCP server (13 tools),
+    1,134 lines, verbatim from #37 @ 4b233c8.
+  * OnboardingSeeder 67 -> 304 lines, verbatim (fork file was
+    byte-identical to #37 base): seedMcpConfigs (seeds ONLY
+    android-device into filesDir/.gemini/antigravity-app/mcp_config.json
+    + filesDir/.gemini/antigravity/mcp_config.json, non-destructive)
+    + seedSkills (assets/runtime/seed/skills/**, overlay fallback).
+  * 6 skill files (byte-identical twins): env/overlay/etc/antigravity/
+    skills/android-{browser,daemon,device}/SKILL.md AND
+    modules/core/seed/skills/android-{browser,daemon,device}/SKILL.md.
+    android-browser is 40 lines, not 46: its §2 (Safe Localhost Live
+    Preview via LocalPreviewDialog + Quick Controls, unported) is
+    trimmed — PR #28's body promised this trim as a slice-B follow-up.
+  * modules/core/bundle/pack_seed.py 38 -> 48 lines, verbatim:
+    recursive os.walk copy, required for the skills to be in the
+    seed bundle at all.
+  * CoreEnvironment +3 lines (three-way merge; fork's selectShell
+    refactor untouched): PREFIX, AGY_GATEWAY_PORT, AGY_CORE_STATE_FILE.
+  * BusInstaller 41 -> 57 lines, verbatim: markScriptsExecutable
+    chmods .sh/.py under the bus tree only. Optional generic infra,
+    nothing to do with the MCP spawn path — included as a trivial
+    clean take because it is part of the slice per the assessment §5.
 
 Security notes (asserted where statically checkable; see PR body):
   * The gateway binds loopback-only (127.0.0.1:45160) and has NO
@@ -31,17 +38,22 @@ Security notes (asserted where statically checkable; see PR body):
     (no Cookie/CookieManager) — the offscreen WebView shares the
     app-wide cookie store by Android platform default (inference,
     NOT device-proven; needs the on-device check in the PR body).
+  * The MCP server itself is stdio only (never listens on a socket);
+    slice B makes the 13 tools reachable by the agent for the first
+    time, with no per-tool approval gate.
 
 Checks:
-  1. New handler file exists with all 8 actions + guards.
+  1. New handler file exists with all 8 actions + guards (slice A).
   2. Dispatcher + DeviceHandler carry the slice-A hunks, with
      approvals/voice wiring intact and the release order right.
   3. TorchReceiver + manifest prerequisites pre-exist.
   4. Gateway is loopback-only (bind assertion) with no auth header.
   5. No mobile_bridge.js / web changes (MCP adds no JS).
-  6. Slice B/C surface is absent (negative control for scope).
-  7. Negative control: the same marker checks fail against main
-     (pre-slice) file contents, so the suite is not vacuous.
+  6. Slice-B surface is PRESENT (server, seeder, skills, pack_seed,
+     CoreEnvironment vars, BusInstaller); slice-C surface is absent
+     (negative control for scope: executor.py + test_executor.py).
+  7. Negative controls: the same marker checks fail against the
+     pre-slice bases, so the suite is not vacuous.
   8. selftest.sh drives this suite (+ env/tests/test_mcp_android.py).
 
 Run: python3 web/tests/test_mcp_slice.py
@@ -64,6 +76,8 @@ ENV = os.path.join(ROOT, "env")
 # test_rich_approvals.py (pins 1e115d5) and test_voice_mode.py
 # (pins 4ccc3c5).
 PRE_SLICE_BASE = "0ac11406b145b36aee02245ef6db1cf4bc2196ee"
+# Pre-slice-B base: main @ 47d6de3 (PR #28 merged, before PR #29).
+PRE_SLICE_B_BASE = "47d6de31d54db1adf4d31a94f589baef19ce84bd"
 
 
 def _read_app(rel):
@@ -76,10 +90,10 @@ def _read_root(rel):
         return f.read()
 
 
-def _git_show_base(rel):
+def _git_show_base(rel, base=PRE_SLICE_BASE):
     """File contents at the pre-slice base; None if absent there."""
     proc = subprocess.run(
-        ["git", "show", "%s:%s" % (PRE_SLICE_BASE, rel)],
+        ["git", "show", "%s:%s" % (base, rel)],
         cwd=ROOT, capture_output=True, text=True,
     )
     return proc.stdout if proc.returncode == 0 else None
@@ -197,20 +211,154 @@ class McpSliceATest(unittest.TestCase):
         self.assertNotIn("browser_auto", manifest)
         self.assertNotIn("mcp", manifest)
 
-    def test_slice_b_c_surface_absent(self):
-        # Slice B (MCP server + seeding + skills) and slice C (daemon
-        # executor) must NOT have leaked into this slice.
-        self.assertFalse(os.path.exists(
-            os.path.join(ENV, "overlay", "bin", "agy-mcp-android")))
+    def test_slice_b_surface_present(self):
+        # Slice B (MCP server + seeding + skills) is present.
+        mcp = os.path.join(ENV, "overlay", "bin", "agy-mcp-android")
+        self.assertTrue(os.path.isfile(mcp))
+        with open(mcp, encoding="utf-8", errors="ignore") as f:
+            server = f.read()
+        # 1,134 lines verbatim from #37 @ 4b233c8.
+        self.assertEqual(len(server.splitlines()), 1134)
+        self.assertIn("#!/usr/bin/env python3", server)
+        # stdio only: the server never listens on a socket.
+        self.assertIn("def serve_stdio(", server)
+        self.assertNotIn("socketserver", server)
+        self.assertNotIn("HTTPServer", server)
+        # All 13 tools declared.
+        for tool in ("android_device_info", "android_notify",
+                     "android_wait_approval", "android_subagent_notify",
+                     "android_voice_service", "android_clipboard_get",
+                     "android_clipboard_set", "android_toast",
+                     "android_vibrate", "android_torch",
+                     "android_shizuku_exec", "android_browser_automate",
+                     "android_schedule_task"):
+            self.assertIn('"%s"' % tool, server)
+        # No auth anywhere on the gateway path (see PR body).
+        self.assertNotIn("Authorization", server)
+        # +x comes from the install-time pass, not the git mode:
+        # EnvInstaller.prepareTree() runs FileModeUtil.recursiveSetExec
+        # on $PREFIX/bin, and the shebang is rewritten the same way as
+        # agy-daemon's identical shebang.
+        installer = _read_app("install/EnvInstaller.java")
+        self.assertIn("FileModeUtil.recursiveSetExec(new File(root, \"bin\"))",
+                      installer)
+        self.assertIn("TermuxShebangRewriter.rewrite(root, targetPrefix)",
+                      installer)
+
+    def test_slice_b_seeder(self):
+        seeder = _read_app("runtime/OnboardingSeeder.java")
+        # 304 lines verbatim from #37 @ 4b233c8 (fork was == base).
+        self.assertEqual(len(seeder.splitlines()), 304)
+        self.assertIn("private static void seedMcpConfigs(", seeder)
+        self.assertIn("private static void seedSkills(", seeder)
+        self.assertIn('ANDROID_MCP_SERVER_KEY = "android-device"', seeder)
+        # Seeds ONLY android-device; no chrome_devtools entry exists
+        # at the pinned SHA (agy-mcp-browser was never ported).
+        self.assertNotIn("chrome_devtools", seeder)
+        self.assertNotIn("agy-mcp-browser", seeder)
+        # Both seed targets: appData + sibling antigravity dir.
+        self.assertIn('new File(appData, "mcp_config.json")', seeder)
+        self.assertIn('new File(altDir, "mcp_config.json")', seeder)
+        # Non-destructive: existing key returns early, invalid JSON
+        # is left untouched.
+        self.assertIn("mcpServers.has(ANDROID_MCP_SERVER_KEY)", seeder)
+        self.assertIn("leaving invalid user mcp_config.json untouched", seeder)
+        # Server command + env, skills from assets with overlay fallback.
+        self.assertIn('new File(prefix, "bin/agy-mcp-android")', seeder)
+        self.assertIn('envObj.put("HOME", homePath)', seeder)
+        self.assertIn('envObj.put("PREFIX", prefixPath)', seeder)
+        self.assertIn("RuntimePaths.SEED_ASSET", seeder)
+        self.assertIn('"etc/antigravity/skills"', seeder)
+        # seed() is called from CoreInstaller with the appData dir.
+        core_installer = _read_app("runtime/CoreInstaller.java")
+        self.assertIn("OnboardingSeeder.seed(ctx, rm.getAppDataDir(),",
+                      core_installer)
+
+    def test_slice_b_skills_both_trees(self):
+        for skill in ("android-browser", "android-daemon", "android-device"):
+            overlay = os.path.join(
+                ENV, "overlay", "etc", "antigravity", "skills", skill,
+                "SKILL.md")
+            seed = os.path.join(
+                ROOT, "modules", "core", "seed", "skills", skill, "SKILL.md")
+            self.assertTrue(os.path.isfile(overlay), overlay)
+            self.assertTrue(os.path.isfile(seed), seed)
+            with open(overlay, encoding="utf-8") as f:
+                overlay_text = f.read()
+            with open(seed, encoding="utf-8") as f:
+                seed_text = f.read()
+            # Byte-identical twins.
+            self.assertEqual(overlay_text, seed_text)
+            self.assertTrue(overlay_text.startswith("---\n"))
+            self.assertIn("name: %s" % skill, overlay_text)
+        # android-browser is the TRIMMED twin (40 lines, not 46):
+        # §2 documented the unported Local Preview UI.
+        browser = os.path.join(
+            ENV, "overlay", "etc", "antigravity", "skills",
+            "android-browser", "SKILL.md")
+        with open(browser, encoding="utf-8") as f:
+            browser_text = f.read()
+        self.assertEqual(len(browser_text.splitlines()), 40)
+        self.assertNotIn("LocalPreviewDialog", browser_text)
+        self.assertNotIn("Quick Controls", browser_text)
+        self.assertNotIn("Live Localhost Preview", browser_text)
+        self.assertNotIn("Safe Localhost Live Preview", browser_text)
+        # The automation §1 (the MCP part) survives the trim.
+        self.assertIn("android_browser_automate", browser_text)
+        self.assertIn("Supported Actions", browser_text)
+        # The other two twins are verbatim at their upstream counts.
+        for skill, lines in (("android-daemon", 51), ("android-device", 67)):
+            path = os.path.join(
+                ENV, "overlay", "etc", "antigravity", "skills", skill,
+                "SKILL.md")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(len(f.read().splitlines()), lines)
+
+    def test_slice_b_pack_seed_and_bus_installer(self):
+        pack = _read_root("modules/core/bundle/pack_seed.py")
+        # 48 lines verbatim from #37 @ 4b233c8 (fork was == base).
+        self.assertEqual(len(pack.splitlines()), 48)
+        self.assertIn("for root, dirs, filenames in os.walk(seed_dir):",
+                      pack)
+        self.assertNotIn("os.listdir(seed_dir)", pack)
+        bus = _read_app("install/BusInstaller.java")
+        # 57 lines verbatim from #37 @ 4b233c8 (fork was == base).
+        self.assertEqual(len(bus.splitlines()), 57)
+        self.assertIn("private static void markScriptsExecutable(File dir)",
+                      bus)
+        self.assertIn('name.endsWith(".sh") || name.endsWith(".py")', bus)
+        self.assertIn("markScriptsExecutable(busDir);", bus)
+
+    def test_slice_b_core_environment(self):
+        env = _read_app("core/CoreEnvironment.java")
+        self.assertIn('env.put("PREFIX", prefix.getAbsolutePath());', env)
+        self.assertIn(
+            'env.put("AGY_GATEWAY_PORT", String.valueOf('
+            'com.agy.gateway.SystemGatewayServer.getActivePort()));', env)
+        self.assertIn(
+            'env.put("AGY_CORE_STATE_FILE", new File(files, '
+            'CoreProcessSupervisor.CORE_STATE_REL_PATH).getAbsolutePath());',
+            env)
+        # The fork's selectShell refactor is preserved untouched.
+        self.assertIn("static String selectShell(File runtimeBash)", env)
+        self.assertIn('env.put("SHELL", selectShell(new File(bin, "bash")));',
+                      env)
+        # The three vars resolve against real fork symbols.
+        self.assertIn("public static int getActivePort()",
+                      _read_app("gateway/SystemGatewayServer.java"))
+        self.assertIn('CORE_STATE_REL_PATH = "logs/core.state.json"',
+                      _read_app("core/CoreProcessSupervisor.java"))
+
+    def test_slice_c_surface_absent(self):
+        # Slice C (daemon executor) must NOT have leaked into this slice.
         self.assertFalse(os.path.exists(
             os.path.join(ENV, "tests", "test_executor.py")))
-        seeder = _read_app("runtime/OnboardingSeeder.java")
-        self.assertNotIn("seedMcpConfigs", seeder)
-        self.assertNotIn("mcp_config.json", seeder)
-        self.assertFalse(os.path.exists(
-            os.path.join(ROOT, "modules", "core", "seed", "skills", "android-device")))
-        self.assertFalse(os.path.exists(
-            os.path.join(ENV, "overlay", "etc", "antigravity", "skills", "android-device")))
+        executor = _read_root("env/overlay/lib/daemon/executor.py")
+        self.assertNotIn("load_core_state", executor)
+        self.assertNotIn("StartCascade", executor)
+        self.assertNotIn("execute_ai_prompt", executor)
+        daemon = _read_root("env/overlay/bin/agy-daemon")
+        self.assertEqual(len(daemon.splitlines()), 577)
 
     def test_prism_notice_intact(self):
         notice = _read_root("web/src/patches/prism/NOTICE-PRISM.md")
@@ -240,6 +388,46 @@ class McpSliceATest(unittest.TestCase):
         self.assertIsNotNone(main_handler)
         self.assertNotIn("handleTorch", main_handler)
         self.assertNotIn("TorchReceiver", main_handler)
+
+    def test_negative_control_base_lacks_slice_b(self):
+        """The slice-B assertions must fail on the pre-slice-B base.
+
+        At main @ 47d6de3 (PR #28 merged) there is no MCP server, no
+        seedMcpConfigs/seedSkills, no skill trees, no pack_seed
+        recursion, no CoreEnvironment MCP vars, and no
+        markScriptsExecutable.
+        """
+        self.assertIsNone(_git_show_base(
+            "env/overlay/bin/agy-mcp-android", PRE_SLICE_B_BASE))
+        self.assertIsNone(_git_show_base(
+            "env/overlay/etc/antigravity/skills/android-device/SKILL.md",
+            PRE_SLICE_B_BASE))
+        self.assertIsNone(_git_show_base(
+            "modules/core/seed/skills/android-device/SKILL.md",
+            PRE_SLICE_B_BASE))
+        seeder = _git_show_base(
+            "app/src/main/java/com/agy/runtime/OnboardingSeeder.java",
+            PRE_SLICE_B_BASE)
+        self.assertIsNotNone(seeder)
+        self.assertNotIn("seedMcpConfigs", seeder)
+        self.assertNotIn("seedSkills", seeder)
+        self.assertNotIn("mcp_config.json", seeder)
+        self.assertNotIn("android-device", seeder)
+        pack = _git_show_base("modules/core/bundle/pack_seed.py",
+                              PRE_SLICE_B_BASE)
+        self.assertIsNotNone(pack)
+        self.assertNotIn("os.walk(seed_dir)", pack)
+        core_env = _git_show_base(
+            "app/src/main/java/com/agy/core/CoreEnvironment.java",
+            PRE_SLICE_B_BASE)
+        self.assertIsNotNone(core_env)
+        self.assertNotIn("AGY_GATEWAY_PORT", core_env)
+        self.assertNotIn("AGY_CORE_STATE_FILE", core_env)
+        bus = _git_show_base(
+            "app/src/main/java/com/agy/install/BusInstaller.java",
+            PRE_SLICE_B_BASE)
+        self.assertIsNotNone(bus)
+        self.assertNotIn("markScriptsExecutable", bus)
 
 
 if __name__ == "__main__":

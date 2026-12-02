@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Unit & stdio protocol integration tests for the Android MCP gateway
-surface (refresh #42, MCP slice A / PR #28).
+surface (refresh #42, MCP slices A + B / PR #28 + PR #29).
 
 Ported from upstream PR #37 at pinned SHA
 4b233c8af29f59813890df956d4ddb3e3c3f0925
 (HuHguZ/antigravity-android, feat/v2.34-swarm-voice-mcp-approvals),
 env/tests/test_mcp_android.py (501 lines).
 
-Slice-A scope only:
+Slice-A scope (PR #28):
   * _MockGatewayHandler — ported VERBATIM from upstream. It is the mock
     of SystemGatewayServer used by the MCP server tests; its `torch`
     and `browser_auto` branches model exactly the two gateway cases
@@ -18,14 +18,27 @@ Slice-A scope only:
   * TestSliceAGatewayContract — NEW, runs now. Drives the mock gateway
     directly over HTTP for the slice-A commands (torch on/off, all 8
     browser_auto actions, unknown-command error) plus the pre-existing
-    gateway surface the mock also covers. This is the part of the
-    upstream suite that is testable before slice B lands.
+    gateway surface the mock also covers.
+
+Slice-B scope (PR #29):
   * TestMcpAndroidServer (upstream handshake + error-handling tests) —
-    ported VERBATIM but skipped until slice B: both tests spawn the
-    real `env/overlay/bin/agy-mcp-android` stdio server, which does
-    not exist in the fork yet. Slice B drops the skipUnless.
-  * TestPackSeedSkills (upstream) is NOT ported here — it covers
-    pack_seed.py / the seeded skill files, which are slice B.
+    ported VERBATIM; the skipUnless that gated them until slice B is
+    dropped now that `env/overlay/bin/agy-mcp-android` exists, so
+    both tests RUN. They spawn the real stdio server via
+    [sys.executable, MCP_SCRIPT] with temp HOME/PREFIX, a mock `rish`,
+    the real `agy-daemon` in temp HOME, and the mock gateway.
+  * TestPackSeedSkills (upstream) — ported VERBATIM. Asserts
+    pack_seed.py copies `skills/{android-device,android-browser,
+    android-daemon}/SKILL.md` (with YAML frontmatter) into the seed
+    bundle. The fork's android-browser skill is the trimmed twin
+    (Local Preview §2 removed, PR #29) — the frontmatter + name
+    assertions still hold.
+
+Fork delta vs the upstream 501-line file (604 lines here): the
+_module docstring above, the 4-test TestSliceAGatewayContract class,
+and the (now removed) skipUnless gate. The mock handler differs by
+one blank line only. TestMcpAndroidServer + TestPackSeedSkills are
+byte-for-byte the upstream classes.
 
 Both the mock and the contract tests use Python http.server mocks, so
 they run on this VM with plain `python3 env/tests/test_mcp_android.py`
@@ -287,8 +300,6 @@ class TestSliceAGatewayContract(unittest.TestCase):
         self.assertEqual(get_res["text"], "hello mcp")
 
 
-@unittest.skipUnless(os.path.exists(MCP_SCRIPT),
-    "agy-mcp-android lands in slice B — server-gated tests")
 class TestMcpAndroidServer(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp(prefix="agy_mcp_test_")
@@ -598,6 +609,31 @@ class TestMcpAndroidServer(unittest.TestCase):
         self.proc.stdin.flush()
         parse_err = json.loads(self.proc.stdout.readline())
         self.assertEqual(parse_err["error"]["code"], -32700)
+
+
+class TestPackSeedSkills(unittest.TestCase):
+    def test_pack_seed_includes_nested_skills(self):
+        bundle_dir = os.path.join(REPO_ROOT, "modules", "core", "bundle")
+        if bundle_dir not in sys.path:
+            sys.path.insert(0, bundle_dir)
+        import pack_seed  # noqa: E402
+
+        src_seed = os.path.join(REPO_ROOT, "modules", "core", "seed")
+        tmp_out = tempfile.mkdtemp(prefix="agy_seed_test_")
+        try:
+            copied = pack_seed.pack_seed(src_seed, tmp_out)
+            self.assertIn("AGENTS.md", copied)
+            for skill in ("android-device", "android-browser", "android-daemon"):
+                rel = f"skills/{skill}/SKILL.md"
+                self.assertIn(rel, copied)
+                full = os.path.join(tmp_out, "skills", skill, "SKILL.md")
+                self.assertTrue(os.path.isfile(full))
+                with open(full, "r", encoding="utf-8") as f:
+                    text = f.read()
+                self.assertTrue(text.startswith("---\n"), f"{rel} missing YAML frontmatter")
+                self.assertIn(f"name: {skill}", text)
+        finally:
+            shutil.rmtree(tmp_out, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -276,8 +276,8 @@ class VoiceModeTest(unittest.TestCase):
         self.assertIn("if (VoiceForegroundService.isActive()) {", disp)
         self.assertIn("VoiceForegroundService.stop(appContext);", disp)
         # MCP slice A landed later as PR #28 (browser_auto + torch),
-        # so both cases are expected now in the dispatcher. The MCP
-        # server itself (agy-mcp-android, seeding, skills) is slice B.
+        # and the MCP server itself (agy-mcp-android, seeding, skills)
+        # landed as slice B, PR #29 — both cases are expected now.
         self.assertIn("WebBrowserAutomationHandler", disp)
         self.assertIn("browser_auto", disp)
         self.assertIn("\"torch\"", disp)
