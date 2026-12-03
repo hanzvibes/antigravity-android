@@ -42,13 +42,8 @@ Checks:
      as normal declarations).
   3. Okaidia palette guards still hold (same list as
      test_code_readability.py); Prism sections + host vars + NOTICE
-     untouched vs the pre-slice base main @ a0b1c38; tablet-scale.js
-     byte-identical to base. src.manifest and index.html carry ONLY
-     the PR #33 usage_dashboard wiring delta vs base (asserted
-     exactly in test_host_vars_untouched — the compact section
-     slicing also ends at the next banner-delimited fork section
-     instead of EOF, so PR #33's appended CSS section is not
-     counted as compact rules).
+     untouched vs the pre-slice base main @ a0b1c38; tablet-scale.js,
+     src.manifest and index.html byte-identical to base.
   4. Toggle fragment in bundle.js mirrors prism/config.js (both
      off-ramps, absent key = enabled); rebuilt generated bundle
      carries it; the ONLY generated file that differs from base is
@@ -124,16 +119,7 @@ def _strip_comments(css):
 def _compact_section():
     css = _read("web/jetbox.css")
     start = css.index(MARKER)
-    # The section ends at the next banner-delimited fork section
-    # (PR #33's usage dashboard starts with a `/* ===` banner) or at
-    # EOF when this is still the last section. Slicing to EOF broke
-    # when PR #33 appended its section: the dashboard rules (scoped
-    # under data-ag-usage-dashboard, with their own font-sizes) were
-    # counted as compact rules.
-    end = css.find("\n/* ===", start)
-    if end == -1:
-        end = len(css)
-    return css[start:end], css[:start]
+    return css[start:], css[:start]
 
 
 class CompactSectionTest(unittest.TestCase):
@@ -235,50 +221,13 @@ class UntouchedVsBaseTest(unittest.TestCase):
     def test_host_vars_untouched(self):
         for rel in ("web/src/patches/prism/theme-css.js",
                     "web/src/patches/prism/host-vars.js",
-                    "web/src/patches/web_optimizations/tablet-scale.js"):
+                    "web/src/patches/web_optimizations/tablet-scale.js",
+                    "web/src.manifest",
+                    "web/index.html"):
             base = _git_show_at(PRE_SLICE_BASE, rel)
             self.assertIsNotNone(base, "base %s not found" % rel)
             self.assertEqual(_read(rel), base,
                              "%s differs from the pre-slice base" % rel)
-        # src.manifest and index.html are NOT byte-identical to base
-        # anymore: PR #33 wires the usage_dashboard bundle into both.
-        # The ONLY delta vs base must be that wiring (asserted exactly
-        # below), so an unrelated edit still fails this test.
-        base_manifest = _git_show_at(PRE_SLICE_BASE, "web/src.manifest")
-        self.assertIsNotNone(base_manifest, "base manifest not found")
-        expected_manifest = base_manifest.replace(
-            "src/patches/prism-mascots/public-api.js\n"
-            "\n"
-            "bundle iife patches/startup_ready.js",
-            "src/patches/prism-mascots/public-api.js\n"
-            "\n"
-            "bundle iife patches/usage_dashboard.js\n"
-            "src/patches/usage-dashboard/adapter.js\n"
-            "src/patches/usage-dashboard/public-api.js\n"
-            "\n"
-            "bundle iife patches/startup_ready.js")
-        self.assertEqual(_read("web/src.manifest"), expected_manifest,
-                         "src.manifest differs from base by more than the usage_dashboard wiring")
-        base_index = _git_show_at(PRE_SLICE_BASE, "web/index.html")
-        self.assertIsNotNone(base_index, "base index.html not found")
-        expected_index = base_index.replace(
-            "prism-mascots.js -> bridge.core.js",
-            "prism-mascots.js -> usage_dashboard.js -> bridge.core.js")
-        expected_index = expected_index.replace(
-            '    <script src="./generated/patches/prism-mascots.js"></script>\n'
-            '    <script src="./generated/bridge.core.js"></script>',
-            '    <script src="./generated/patches/prism-mascots.js"></script>\n'
-            '    <!-- Local usage dashboard (fork, PR #33): "Pemakaian" button next\n'
-            '         to the model selector trigger, dropdown panel with session\n'
-            '         stats counted locally from the rendered DOM (messages, agent\n'
-            '         replies, characters sent, session duration, current model).\n'
-            '         ON by default (ag_usage_dashboard); token/quota/cost are NOT\n'
-            '         shown — the fork has no source for them, and the panel says\n'
-            '         so. No network, no credentials, no Java/gateway code. -->\n'
-            '    <script src="./generated/patches/usage_dashboard.js"></script>\n'
-            '    <script src="./generated/bridge.core.js"></script>')
-        self.assertEqual(_read("web/index.html"), expected_index,
-                         "index.html differs from base by more than the usage_dashboard wiring")
         # Host-var counts, before/after (theme-css.js carries the
         # obsidian + warm host-var sets).
         theme_css = _read("web/src/patches/prism/theme-css.js")
