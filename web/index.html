@@ -85,7 +85,7 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> mobile_bridge.js -> prism.js -> prism-picker.js -> prism-vial.js -> prism-mascots.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> mobile_bridge.js -> prism.js -> prism-picker.js -> prism-vial.js -> prism-mascots.js -> usage_dashboard.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
 
       bridge.cache.js was removed: main.js never referenced window.__agCache,
       and the fetch interceptor is an unnecessary failure surface. core's fetch
@@ -122,6 +122,14 @@
          the heartbeat pauses when hidden/blurred/dozing/reduced-
          motion. The octopath tavern stage is deferred (WebGL2-only). -->
     <script src="./generated/patches/prism-mascots.js"></script>
+    <!-- Local usage dashboard (fork, PR #33): "Pemakaian" button next
+         to the model selector trigger, dropdown panel with session
+         stats counted locally from the rendered DOM (messages, agent
+         replies, characters sent, session duration, current model).
+         ON by default (ag_usage_dashboard); token/quota/cost are NOT
+         shown — the fork has no source for them, and the panel says
+         so. No network, no credentials, no Java/gateway code. -->
+    <script src="./generated/patches/usage_dashboard.js"></script>
     <script src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>
