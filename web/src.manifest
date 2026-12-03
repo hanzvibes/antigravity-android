@@ -92,10 +92,6 @@ src/patches/prism-mascots/dual-mascot-rig.js
 src/patches/prism-mascots/adapter.js
 src/patches/prism-mascots/public-api.js
 
-bundle iife patches/usage_dashboard.js
-src/patches/usage-dashboard/adapter.js
-src/patches/usage-dashboard/public-api.js
-
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js
 src/patches/startup_ready/error-capture.js
