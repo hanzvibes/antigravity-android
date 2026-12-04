@@ -11,7 +11,9 @@ posting a fallback notification:
 
 What lands in slice B:
   * NEW env/overlay/bin/agy-mcp-android: stdio MCP server (13 tools),
-    1,134 lines, verbatim from #37 @ 4b233c8.
+    1,134 lines, verbatim from #37 @ 4b233c8. PR #35 adds a 14th tool,
+    `quick_outline` (INK-Q/agy-fast @ 55160df, MIT, re-implemented in
+    Python — see test_quick_outline_surface_present).
   * OnboardingSeeder 67 -> 304 lines, verbatim (fork file was
     byte-identical to #37 base): seedMcpConfigs (seeds ONLY
     android-device into filesDir/.gemini/antigravity-app/mcp_config.json
@@ -63,7 +65,9 @@ Security notes (asserted where statically checkable; see PR body):
     NOT device-proven; needs the on-device check in the PR body).
   * The MCP server itself is stdio only (never listens on a socket);
     slice B makes the 13 tools reachable by the agent for the first
-    time, with no per-tool approval gate.
+    time, with no per-tool approval gate. PR #35's `quick_outline`
+    (14th tool) is read-only but inherits the same no-gate posture,
+    so it enforces its own workspace boundary instead.
 
 Checks:
   1. New handler file exists with all 8 actions + guards (slice A).
@@ -244,20 +248,22 @@ class McpSliceATest(unittest.TestCase):
         self.assertTrue(os.path.isfile(mcp))
         with open(mcp, encoding="utf-8", errors="ignore") as f:
             server = f.read()
-        # 1,134 lines verbatim from #37 @ 4b233c8.
-        self.assertEqual(len(server.splitlines()), 1134)
+        # 1,134 lines verbatim from #37 @ 4b233c8, +787 lines for PR #35's
+        # quick_outline (server is 1,921 lines after the slice).
+        self.assertEqual(len(server.splitlines()), 1921)
         self.assertIn("#!/usr/bin/env python3", server)
         # stdio only: the server never listens on a socket.
         self.assertIn("def serve_stdio(", server)
         self.assertNotIn("socketserver", server)
         self.assertNotIn("HTTPServer", server)
-        # All 13 tools declared.
+        # All 14 tools declared (13 from slice B + quick_outline, PR #35).
         for tool in ("android_device_info", "android_notify",
                      "android_wait_approval", "android_subagent_notify",
                      "android_voice_service", "android_clipboard_get",
                      "android_clipboard_set", "android_toast",
                      "android_vibrate", "android_torch",
                      "android_shizuku_exec", "android_browser_automate",
+                     "quick_outline",
                      "android_schedule_task"):
             self.assertIn('"%s"' % tool, server)
         # No auth anywhere on the gateway path (see PR body).
@@ -271,6 +277,72 @@ class McpSliceATest(unittest.TestCase):
                       installer)
         self.assertIn("TermuxShebangRewriter.rewrite(root, targetPrefix)",
                       installer)
+
+    def test_quick_outline_surface_present(self):
+        # PR #35: quick_outline in the MCP server + quick-outline skill
+        # twins (INK-Q/agy-fast @ 55160df, MIT, re-implemented in Python).
+        mcp = os.path.join(ENV, "overlay", "bin", "agy-mcp-android")
+        with open(mcp, encoding="utf-8") as f:
+            server = f.read()
+        # Tool registration + handler + caps (40 files, 8500/8800 budget).
+        self.assertIn('"quick_outline"', server)
+        self.assertIn("def handle_quick_outline(", server)
+        self.assertIn("QUICK_OUTLINE_MAX_FILES = 40", server)
+        self.assertIn("QUICK_OUTLINE_DEFAULT_MAX_CHARS = 8500", server)
+        self.assertIn("QUICK_OUTLINE_MAX_BYTES = 8800", server)
+        self.assertIn('"quick_outline": handle_quick_outline', server)
+        # Workspace boundary (fork addition; upstream's read path has
+        # none — the boundary mirrors upstream apply-edits' helpers).
+        for marker in ("def _resolve_outline_path(",
+                       "def _is_git_internal_path(",
+                       "def _is_within_dir(",
+                       "def _canonicalize_outline_path(",
+                       "refusing to read outside workspace",
+                       "refusing to read Git internal metadata path (.git)"):
+            self.assertIn(marker, server)
+        # Extractors for the narrow language set + upstream attribution.
+        for marker in ("def _extract_python_symbols(",
+                       "def _extract_c_like_symbols(",
+                       "def _extract_ts_js_symbols(",
+                       "def _extract_markdown_symbols(",
+                       "55160df9fc9ca47030f38f67d9c948fd1480025d",
+                       "INK-Q/agy-fast"):
+            self.assertIn(marker, server)
+        # No other agy-fast tool sneaks in with this slice.
+        for other in ("batch_search", "apply_edits", "read_slices",
+                      "run_checks"):
+            self.assertNotIn('"%s"' % other, server)
+        # Skill twins: byte-identical, frontmatter, routing rule.
+        for skill in ("quick-outline",):
+            overlay = os.path.join(
+                ENV, "overlay", "etc", "antigravity", "skills", skill,
+                "SKILL.md")
+            seed = os.path.join(
+                ROOT, "modules", "core", "seed", "skills", skill, "SKILL.md")
+            self.assertTrue(os.path.isfile(overlay), overlay)
+            self.assertTrue(os.path.isfile(seed), seed)
+            with open(overlay, encoding="utf-8") as f:
+                overlay_text = f.read()
+            with open(seed, encoding="utf-8") as f:
+                seed_text = f.read()
+            self.assertEqual(overlay_text, seed_text)
+            self.assertTrue(overlay_text.startswith("---\n"))
+            self.assertIn("name: quick-outline", overlay_text)
+            self.assertIn("quick_outline", overlay_text)
+            # Routing rule: outline first for unknown large files,
+            # read_file directly for 1-2 small files / known ranges.
+            self.assertIn("Unknown large file", overlay_text)
+            self.assertIn("1–2 small files", overlay_text)
+            # No toolSummary requirement (lazy calls only) and no
+            # token/quota claims anywhere in the skill.
+            self.assertIn("no `toolSummary` requirement", overlay_text)
+            self.assertNotIn("token", overlay_text.lower())
+            self.assertNotIn("quota", overlay_text.lower())
+        # The seeder needs no change: seedSkills copies whole skill
+        # dirs recursively (assets + overlay fallback), and pack_seed
+        # is a generic recursive copy — verified by
+        # TestPackSeedSkills in env/tests/test_mcp_android.py, which
+        # now expects the quick-outline twin.
 
     def test_slice_b_seeder(self):
         seeder = _read_app("runtime/OnboardingSeeder.java")
@@ -483,6 +555,13 @@ class McpSliceATest(unittest.TestCase):
             PRE_SLICE_B_BASE))
         self.assertIsNone(_git_show_base(
             "modules/core/seed/skills/android-device/SKILL.md",
+            PRE_SLICE_B_BASE))
+        # PR #35's quick_outline + quick-outline skill are absent too.
+        self.assertIsNone(_git_show_base(
+            "env/overlay/etc/antigravity/skills/quick-outline/SKILL.md",
+            PRE_SLICE_B_BASE))
+        self.assertIsNone(_git_show_base(
+            "modules/core/seed/skills/quick-outline/SKILL.md",
             PRE_SLICE_B_BASE))
         seeder = _git_show_base(
             "app/src/main/java/com/agy/runtime/OnboardingSeeder.java",
