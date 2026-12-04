@@ -40,6 +40,18 @@ and the (now removed) skipUnless gate. The mock handler differs by
 one blank line only. TestMcpAndroidServer + TestPackSeedSkills are
 byte-for-byte the upstream classes.
 
+PR #35 (quick_outline, INK-Q/agy-fast @ 55160df, MIT):
+  * TestMcpAndroidServer's tools/list expectation grows 13 -> 14 tools
+    (quick_outline joins the android-device server).
+  * TestPackSeedSkills also expects the new `quick-outline` skill twin.
+  * TestQuickOutline (NEW): unit tests of the Python quick_outline
+    implementation — extractors on fixtures incl. the fork's own
+    Java/Python sources, boundary rejections, caps and budget.
+  * TestQuickOutlineStdio (NEW): the tool end-to-end over the real
+    stdio server (handshake, tools/list shows 14 tools, outline call,
+    boundary rejection, cap). No gateway is needed: quick_outline is
+    pure file reads, so no mock gateway is spawned here.
+
 Both the mock and the contract tests use Python http.server mocks, so
 they run on this VM with plain `python3 env/tests/test_mcp_android.py`
 (no device, no Shizuku, no JVM). Wired into web/tests/selftest.sh.
@@ -48,6 +60,7 @@ Run: python3 env/tests/test_mcp_android.py
 """
 
 import os
+import re
 import sys
 import json
 import shutil
@@ -428,6 +441,7 @@ class TestMcpAndroidServer(unittest.TestCase):
             "android_torch",
             "android_shizuku_exec",
             "android_browser_automate",
+            "quick_outline",
             "android_schedule_task",
         }
         self.assertEqual(names, expected_tools)
@@ -623,7 +637,8 @@ class TestPackSeedSkills(unittest.TestCase):
         try:
             copied = pack_seed.pack_seed(src_seed, tmp_out)
             self.assertIn("AGENTS.md", copied)
-            for skill in ("android-device", "android-browser", "android-daemon"):
+            for skill in ("android-device", "android-browser", "android-daemon",
+                          "quick-outline"):
                 rel = f"skills/{skill}/SKILL.md"
                 self.assertIn(rel, copied)
                 full = os.path.join(tmp_out, "skills", skill, "SKILL.md")
@@ -634,6 +649,404 @@ class TestPackSeedSkills(unittest.TestCase):
                 self.assertIn(f"name: {skill}", text)
         finally:
             shutil.rmtree(tmp_out, ignore_errors=True)
+
+
+def _load_mcp_module():
+    """Load env/overlay/bin/agy-mcp-android as a module (no .py suffix)."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("agy_mcp_android", MCP_SCRIPT)
+    spec = importlib.util.spec_from_loader("agy_mcp_android", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+_SAMPLE_PY = '''"""Module docstring with a fake def inside it.
+
+def not_a_symbol():
+    pass
+"""
+
+import os
+
+
+@decorator
+def top_function(a, b):
+    return a + b
+
+
+class Widget:
+    """A widget."""
+
+    def __init__(self):
+        self.x = 1
+
+    @app.get("/items")
+    def list_items(self):
+        return []
+
+
+async def fetch_all():
+    await asyncio.sleep(0)
+
+
+def _private_helper():
+    pass
+'''
+
+_SAMPLE_JAVA = '''package com.example;
+
+import java.util.List;
+
+public class Greeter {
+    private final String name;
+
+    public Greeter(String name) {
+        this.name = name;
+    }
+
+    public String greet() {
+        return "hi " + name;
+    }
+
+    static void helper() {
+    }
+}
+'''
+
+_SAMPLE_TS = '''export interface Shape {
+  area(): number;
+}
+
+export class Circle implements Shape {
+  constructor(private r: number) {}
+
+  area(): number {
+    return Math.PI * this.r * this.r;
+  }
+}
+
+export const makeCircle = (r: number) => new Circle(r);
+
+describe("circle", () => {
+  it("computes area", () => {
+    expect(new Circle(1).area()).toBeCloseTo(Math.PI);
+  });
+});
+'''
+
+_SAMPLE_MD = '''# Title
+
+Some intro.
+
+## Section One
+
+Text here.
+
+```python
+# Not a heading
+def not_a_symbol():
+    pass
+```
+
+### Subsection
+
+More text.
+
+## Section Two
+
+End.
+'''
+
+
+class TestQuickOutline(unittest.TestCase):
+    """PR #35: quick_outline unit tests (direct handler calls)."""
+
+    def setUp(self):
+        self.mod = _load_mcp_module()
+        self.tmp_dir = tempfile.mkdtemp(prefix="agy_outline_test_")
+        self.ws = os.path.join(self.tmp_dir, "ws")
+        os.makedirs(self.ws)
+        self.outside = os.path.join(self.tmp_dir, "outside.py")
+        with open(self.outside, "w", encoding="utf-8") as f:
+            f.write("def escaped():\n    pass\n")
+        for name, content in (("sample.py", _SAMPLE_PY),
+                              ("Sample.java", _SAMPLE_JAVA),
+                              ("sample.ts", _SAMPLE_TS),
+                              ("notes.md", _SAMPLE_MD)):
+            with open(os.path.join(self.ws, name), "w", encoding="utf-8") as f:
+                f.write(content)
+        os.makedirs(os.path.join(self.ws, ".git"))
+        with open(os.path.join(self.ws, ".git", "config"), "w", encoding="utf-8") as f:
+            f.write("[core]\n")
+        # Symlink inside the workspace pointing outside it.
+        os.symlink(self.outside, os.path.join(self.ws, "link_out.py"))
+        # Symlink to a file that stays inside the workspace (allowed).
+        os.symlink(os.path.join(self.ws, "sample.py"),
+                   os.path.join(self.ws, "link_in.py"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _outline(self, paths, **kwargs):
+        args = {"cwd": self.ws, "paths": paths}
+        args.update(kwargs)
+        res = self.mod.handle_quick_outline(args)
+        self.assertTrue(res["ok"], res)
+        return res["outline"]
+
+    def _symbols(self, text):
+        """Parse outline lines back into (kind, name, start, end, depth)."""
+        out = []
+        for line in text.splitlines():
+            m = re.match(r"^( *)L(\d+)(?:-L(\d+))? \[(\w+)\] (.+)$", line)
+            if m:
+                out.append((m.group(4), m.group(5),
+                            int(m.group(2)),
+                            int(m.group(3) or m.group(2)),
+                            len(m.group(1)) // 2))
+        return out
+
+    def test_python_outline(self):
+        syms = self._symbols(self._outline(["sample.py"]))
+        by_name = {s[1]: s for s in syms}
+        # Fake def inside the module docstring is NOT a symbol.
+        self.assertNotIn("not_a_symbol", by_name)
+        self.assertEqual(by_name["top_function"][0], "function")
+        self.assertEqual(by_name["top_function"][4], 0)
+        # Decorator folds into the span: def is on line 11, @decorator 10.
+        self.assertEqual(by_name["top_function"][2], 10)
+        self.assertEqual(by_name["Widget"][0], "class")
+        self.assertEqual(by_name["__init__"][0], "method")
+        self.assertEqual(by_name["__init__"][4], 1)
+        # Route decorator becomes a detail on the method line.
+        text = self._outline(["sample.py"])
+        self.assertIn("[method] list_items GET /items", text)
+        self.assertEqual(by_name["fetch_all"][0], "function")
+        self.assertEqual(by_name["_private_helper"][0], "function")
+
+    def test_java_outline(self):
+        syms = self._symbols(self._outline(["Sample.java"]))
+        by_name = {s[1]: s for s in syms}
+        # The class entry: the constructor ALSO matches upstream's
+        # C-method regex as a method named Greeter (same as upstream),
+        # so look it up in the list, not the name-keyed dict.
+        classes = [s for s in syms if s[0] == "class" and s[1] == "Greeter"]
+        self.assertEqual(len(classes), 1)
+        self.assertEqual(classes[0][2], 5)
+        self.assertEqual(classes[0][3], 18)
+        self.assertEqual(by_name["greet"][0], "method")
+        self.assertEqual(by_name["greet"][4], 1)
+        self.assertIn("helper", by_name)
+
+    def test_ts_outline(self):
+        syms = self._symbols(self._outline(["sample.ts"]))
+        by_name = {s[1]: s for s in syms}
+        self.assertEqual(by_name["Shape"][0], "interface")
+        self.assertEqual(by_name["Circle"][0], "class")
+        self.assertEqual(by_name["area"][0], "method")
+        self.assertEqual(by_name["makeCircle"][0], "function")
+        self.assertEqual(by_name["circle"][0], "suite")
+        self.assertEqual(by_name["computes area"][0], "test")
+        self.assertEqual(by_name["computes area"][4], 1)
+
+    def test_markdown_outline(self):
+        syms = self._symbols(self._outline(["notes.md"]))
+        by_name = {s[1]: s for s in syms}
+        self.assertEqual(by_name["Title"][0], "h1")
+        self.assertEqual(by_name["Section One"][0], "h2")
+        self.assertEqual(by_name["Subsection"][0], "h3")
+        self.assertEqual(by_name["Section Two"][0], "h2")
+        # Heading inside the fenced block is NOT a symbol.
+        self.assertNotIn("Not a heading", by_name)
+        # "Section One" ends the line before "Section Two" (line 19).
+        self.assertEqual(by_name["Section One"][3], 18)
+
+    def test_fork_own_sources(self):
+        """Outlines are correct on the fork's own Java + Python sources."""
+        res = self.mod.handle_quick_outline({
+            "cwd": REPO_ROOT,
+            "paths": ["app/src/main/java/com/agy/runtime/OnboardingSeeder.java",
+                      "env/overlay/bin/agy-mcp-android"],
+        })
+        self.assertTrue(res["ok"], res)
+        text = res["outline"]
+        self.assertIn("[class] OnboardingSeeder", text)
+        self.assertIn("[method] seedSkills", text)
+        self.assertIn("[function] handle_quick_outline", text)
+        self.assertIn("[function] handle_device_info", text)
+
+    def test_boundary_rejections_are_per_file_errors(self):
+        text = self._outline(["../outside.py", "/etc/passwd",
+                              ".git/config", "sample.py"])
+        self.assertIn("refusing to read outside workspace", text)
+        self.assertIn("refusing to read Git internal metadata path (.git)", text)
+        # The good file still outlines in the same call.
+        self.assertIn("[class] Widget", text)
+        # Symlink escaping the workspace is refused; an in-workspace
+        # symlink resolves and outlines fine.
+        esc = self._outline(["link_out.py"])
+        self.assertIn("refusing to read outside workspace", esc)
+        ok = self._outline(["link_in.py"])
+        self.assertIn("[class] Widget", ok)
+
+    def test_missing_and_directory_are_per_file_errors(self):
+        text = self._outline(["nope.py", "."])
+        self.assertIn("ERROR: no such file: nope.py", text)
+        self.assertIn("ERROR: not a regular file: .", text)
+
+    def test_caps(self):
+        res = self.mod.handle_quick_outline(
+            {"cwd": self.ws, "paths": [f"f{i}.py" for i in range(41)]})
+        self.assertFalse(res["ok"])
+        self.assertIn("max 40 paths", res["error"])
+        res = self.mod.handle_quick_outline({"cwd": self.ws, "paths": []})
+        self.assertFalse(res["ok"])
+        self.assertIn("provide at least one file path", res["error"])
+        res = self.mod.handle_quick_outline({"cwd": self.ws})
+        self.assertFalse(res["ok"])
+        res = self.mod.handle_quick_outline(
+            {"cwd": self.ws, "paths": ["sample.py", 42]})
+        self.assertFalse(res["ok"])
+        self.assertIn("paths[1]", res["error"])
+
+    def test_budget_and_footer(self):
+        # 30 copies of the same file blow the default budget: the
+        # response stays within maxChars/maxBytes.
+        res = self.mod.handle_quick_outline(
+            {"cwd": self.ws, "paths": ["sample.py"] * 30, "maxChars": 1000})
+        self.assertTrue(res["ok"], res)
+        text = res["outline"]
+        self.assertLessEqual(len(text), 1000)
+        self.assertLessEqual(len(text.encode("utf-8")), 8800)
+        # A single symbol-rich file over a small budget names the omission
+        # instead of silently dropping symbols.
+        res = self.mod.handle_quick_outline(
+            {"cwd": REPO_ROOT, "paths": ["env/overlay/bin/agy-mcp-android"],
+             "maxChars": 1000})
+        self.assertTrue(res["ok"], res)
+        text = res["outline"]
+        self.assertLessEqual(len(text), 1000)
+        self.assertLessEqual(len(text.encode("utf-8")), 8800)
+        self.assertIn("omitted", text)
+        # maxChars below the 1000 floor clamps up (upstream clamps
+        # [1000, 8800]); the call still succeeds.
+        res = self.mod.handle_quick_outline(
+            {"cwd": self.ws, "paths": ["sample.py"], "maxChars": 100})
+        self.assertTrue(res["ok"], res)
+        self.assertLessEqual(len(res["outline"]), 1000)
+
+    def test_unknown_extension_falls_back_to_ts_js(self):
+        with open(os.path.join(self.ws, "weird.txt"), "w", encoding="utf-8") as f:
+            f.write("class Plain {\n  run() {\n  }\n}\n")
+        text = self._outline(["weird.txt"])
+        self.assertIn("[class] Plain", text)
+
+    def test_absolute_path_inside_workspace_ok(self):
+        abs_path = os.path.join(self.ws, "sample.py")
+        text = self._outline([abs_path])
+        self.assertIn("[class] Widget", text)
+        self.assertIn("## Outline: sample.py", text)
+
+
+class TestQuickOutlineStdio(unittest.TestCase):
+    """PR #35: quick_outline end-to-end over the real stdio server."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="agy_outline_stdio_")
+        self.ws = os.path.join(self.tmp_dir, "ws")
+        os.makedirs(self.ws)
+        with open(os.path.join(self.ws, "sample.py"), "w", encoding="utf-8") as f:
+            f.write(_SAMPLE_PY)
+        home_dir = os.path.join(self.tmp_dir, "files")
+        os.makedirs(os.path.join(home_dir, "logs"), exist_ok=True)
+        env = os.environ.copy()
+        env["HOME"] = home_dir
+        env["PREFIX"] = os.path.join(home_dir, "usr")
+        env.pop("AGY_WORKSPACE", None)
+        env.pop("AGY_GATEWAY_PORT", None)
+        self.proc = subprocess.Popen(
+            [sys.executable, MCP_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            cwd=self.ws,
+            env=env,
+        )
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()
+                self.proc.wait(timeout=5)
+            except Exception:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                if stream and not stream.closed:
+                    stream.close()
+            except Exception:
+                pass
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _rpc(self, msg):
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+        if "id" not in msg or str(msg.get("method", "")).startswith("notifications/"):
+            return None
+        line = self.proc.stdout.readline()
+        if not line:
+            self.fail(f"MCP server closed stdout; stderr={self.proc.stderr.read()}")
+        return json.loads(line)
+
+    def _call_tool(self, req_id, name, arguments=None):
+        resp = self._rpc({
+            "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        })
+        self.assertNotIn("error", resp, f"Unexpected JSON-RPC error: {resp}")
+        result = resp["result"]
+        return json.loads(result["content"][0]["text"]), result.get("isError", False)
+
+    def test_stdio_outline_end_to_end(self):
+        init = self._rpc({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                       "clientInfo": {"name": "test-client", "version": "1.0"}},
+        })
+        self.assertEqual(init["result"]["serverInfo"]["name"], "android-device")
+        self._rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        listed = self._rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = {t["name"] for t in listed["result"]["tools"]}
+        self.assertEqual(len(names), 14)
+        self.assertIn("quick_outline", names)
+
+        data, is_err = self._call_tool(3, "quick_outline", {
+            "cwd": self.ws, "paths": ["sample.py"]})
+        self.assertFalse(is_err)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["files"], 1)
+        self.assertIn("[class] Widget", data["outline"])
+        self.assertIn("[method] list_items GET /items", data["outline"])
+
+        # Boundary rejection over stdio: per-file ERROR, call still ok.
+        data, is_err = self._call_tool(4, "quick_outline", {
+            "cwd": self.ws, "paths": ["../escape.py", "sample.py"]})
+        self.assertFalse(is_err)
+        self.assertTrue(data["ok"])
+        self.assertIn("refusing to read outside workspace", data["outline"])
+        self.assertIn("[class] Widget", data["outline"])
+
+        # Cap over stdio: whole-call error.
+        data, is_err = self._call_tool(5, "quick_outline", {
+            "cwd": self.ws, "paths": [f"f{i}.py" for i in range(41)]})
+        self.assertTrue(is_err)
+        self.assertFalse(data["ok"])
+        self.assertIn("max 40 paths", data["error"])
 
 
 if __name__ == "__main__":

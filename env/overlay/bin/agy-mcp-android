@@ -7,6 +7,7 @@ Protocol: JSON-RPC 2.0 over newline-delimited stdin/stdout (MCP 2024-11-05+).
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -17,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 SERVER_NAME = "android-device"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_GATEWAY_PORT = 45160
@@ -148,6 +149,753 @@ def _find_daemon_bin():
     if os.path.isfile(sibling):
         return sibling
     return "agy-daemon"
+
+
+# -----------------------------------------------------------------------------
+# quick_outline (PR #35)
+# -----------------------------------------------------------------------------
+# Re-implemented in Python from the upstream INK-Q/agy-fast design (MIT),
+# pinned upstream SHA 55160df9fc9ca47030f38f67d9c948fd1480025d (v0.3.4,
+# 2026-12-01). Files read at that SHA via the GitHub API:
+#   src/tools/read-slices.ts  (runQuickOutline, extractSymbols*,
+#                              packOutlineToBudget, formatSymbolLine)
+#   src/mcp-server-core.ts    (quick_outline registration + dispatch)
+#   src/utils/fs-utils.ts     (resolvePath, readTextFile)
+#   src/tools/apply-edits.ts  (isGitInternalPath, isPathWithinDir,
+#                              canonicalizeTargetPath — boundary helpers)
+#
+# NOT byte-identical: upstream's outline engine is ~3,800 lines of
+# TypeScript with f-string / template-literal / JSX-aware scanners. This
+# port keeps the same contract — same symbol kinds, same
+# [startLine, endLine] semantics, same output format
+# ("## Outline: <rel> (<N> lines)" + "Lx-Ly [kind] name" lines), same
+# caps (40 files/call, 8500 chars / 8800 UTF-8 bytes) and per-file
+# ERROR sections — with simpler line scanners. The outlines are
+# heuristic regex/lexical maps, NOT AST output: complex macros, dynamic
+# syntax and multi-line signatures may omit or misplace symbols. Use
+# alongside read_file, never as a substitute for reading the code.
+#
+# One deliberate difference from upstream: upstream's READ path
+# resolves paths against cwd with NO workspace boundary check (the
+# boundary lives in its write tool, apply-edits). The fork ADDS the
+# boundary here, mirroring upstream apply-edits' helpers, because the
+# fork has no per-tool approval gate: paths must stay inside the
+# workspace, `.git` internals are refused, and symlinks are resolved
+# (realpath walk-up) before the check so a symlink cannot smuggle a
+# read outside. There is NO AGY_FAST_ALLOW_OUTSIDE_CWD opt-out on the
+# fork — the boundary is unconditional.
+# -----------------------------------------------------------------------------
+QUICK_OUTLINE_MAX_FILES = 40
+QUICK_OUTLINE_DEFAULT_MAX_CHARS = 8500
+QUICK_OUTLINE_MAX_BYTES = 8800
+QUICK_OUTLINE_MAX_FILE_BYTES = 10 * 1024 * 1024
+QUICK_OUTLINE_MAX_SCAN_LINES = 2000
+QUICK_OUTLINE_BATCH_TIP = (
+    "\n[tip: outlining >20 files splits the 8.8KB cap thinly; "
+    "batch 10-20 files per call for fuller outlines]"
+)
+QUICK_OUTLINE_LANGUAGES = ("Python, Java/Kotlin, TS/JS, Markdown")
+
+
+def _outline_workspace(cwd_arg=None):
+    """Workspace root for quick_outline: explicit `cwd` arg, else
+    $AGY_WORKSPACE, else the process working directory."""
+    if cwd_arg is not None and str(cwd_arg).strip():
+        base = os.path.abspath(os.path.expanduser(str(cwd_arg).strip()))
+    else:
+        env_ws = os.environ.get("AGY_WORKSPACE", "").strip()
+        base = os.path.abspath(os.path.expanduser(env_ws)) if env_ws else os.getcwd()
+    if not os.path.isdir(base):
+        raise ValueError(f"workspace is not a directory: {base}")
+    return os.path.realpath(base)
+
+
+def _is_git_internal_path(path_str):
+    """Mirror of upstream apply-edits isGitInternalPath: true if any path
+    segment is exactly `.git` (case-insensitive). Never blocks
+    `.gitignore`, `.github`, `.gitattributes` or `repo.git`."""
+    for seg in path_str.replace("\\", "/").split("/"):
+        if seg and seg.lower() == ".git":
+            return True
+    return False
+
+
+def _is_within_dir(target, base):
+    """Mirror of upstream apply-edits isPathWithinDir (POSIX)."""
+    try:
+        common = os.path.commonpath([os.path.abspath(target), os.path.abspath(base)])
+    except ValueError:
+        return False
+    return common == os.path.abspath(base)
+
+
+def _canonicalize_outline_path(abs_path):
+    """Mirror of upstream apply-edits canonicalizeTargetPath: realpath the
+    path, walking up to the nearest existing ancestor so symlinked parent
+    dirs (e.g. `sym_dir/file.py`) are resolved before the boundary check."""
+    try:
+        return os.path.realpath(abs_path)
+    except Exception:
+        pass
+    trailing = []
+    current = os.path.abspath(abs_path)
+    while True:
+        parent = os.path.dirname(current)
+        if parent == current:
+            return os.path.abspath(abs_path)
+        trailing.append(os.path.basename(current))
+        current = parent
+        try:
+            real = os.path.realpath(current)
+            if os.path.exists(real):
+                return os.path.join(real, *reversed(trailing))
+        except Exception:
+            continue
+
+
+def _resolve_outline_path(raw_path, base):
+    """Resolve one requested path against the workspace and enforce the
+    boundary. Returns (canonical_abs_path, posix_rel_path).
+    Raises ValueError with a human-readable reason on any refusal."""
+    if raw_path is None or not str(raw_path).strip():
+        raise ValueError("path must be a non-empty string")
+    raw = str(raw_path).strip()
+    if os.path.isabs(raw):
+        candidate = os.path.abspath(raw)
+    else:
+        candidate = os.path.abspath(os.path.join(base, raw))
+    canon = _canonicalize_outline_path(candidate)
+    if not _is_within_dir(canon, base):
+        raise ValueError(
+            f"refusing to read outside workspace ({base}): {raw}")
+    if _is_git_internal_path(canon):
+        raise ValueError(
+            f"refusing to read Git internal metadata path (.git): {raw}")
+    if not os.path.isfile(canon):
+        if os.path.exists(canon):
+            raise ValueError(f"not a regular file: {raw}")
+        raise ValueError(f"no such file: {raw}")
+    size = os.path.getsize(canon)
+    if size > QUICK_OUTLINE_MAX_FILE_BYTES:
+        raise ValueError(
+            f"file exceeds maximum size ({size} bytes > "
+            f"{QUICK_OUTLINE_MAX_FILE_BYTES} bytes): {raw}")
+    with open(canon, "rb") as f:
+        head = f.read(8192)
+    if b"\x00" in head:
+        raise ValueError(f"binary file cannot be read as text: {raw}")
+    rel = os.path.relpath(canon, base).replace(os.sep, "/")
+    return canon, rel
+
+
+def _read_outline_lines(abs_path):
+    with open(abs_path, "r", encoding="utf-8", errors="strict") as f:
+        content = f.read()
+    if content.startswith("\ufeff"):
+        content = content[1:]
+    return content.replace("\r\n", "\n").split("\n")
+
+
+def _format_symbol_line(sym):
+    indent = "  " * sym["depth"]
+    if sym["endLine"] > sym["startLine"]:
+        span = f"L{sym['startLine']}-L{sym['endLine']}"
+    else:
+        span = f"L{sym['startLine']}"
+    detail = f" {sym['detail']}" if sym.get("detail") else ""
+    return f"{indent}{span} [{sym['kind']}] {sym['name']}{detail}"
+
+
+def _strip_line_comment(line):
+    """Strip // and /* */ comments (single-line only) for brace counting.
+    Strings are honoured loosely: a quote toggles string state; this is a
+    heuristic, not a lexer."""
+    out = []
+    i = 0
+    in_str = None
+    in_block = False
+    while i < len(line):
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < len(line) else ""
+        if in_block:
+            if ch == "*" and nxt == "/":
+                in_block = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            break
+        if ch == "/" and nxt == "*":
+            in_block = True
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _brace_block_end(lines, start_idx, max_scan=QUICK_OUTLINE_MAX_SCAN_LINES):
+    """Mirror of upstream findBraceBlockEnd (simplified): line where the
+    brace depth opened at/after start_idx returns to zero; a line ending
+    in `;` with no open brace ends a declaration; give up after
+    max_scan lines (returns the start line for a bare declaration)."""
+    depth = 0
+    seen_open = False
+    limit = min(len(lines), start_idx + max_scan)
+    for i in range(start_idx, limit):
+        code = _strip_line_comment(lines[i])
+        depth += code.count("{") - code.count("}")
+        if code.count("{") > 0:
+            seen_open = True
+        if seen_open and depth <= 0:
+            return i + 1
+        if not seen_open and code.rstrip().endswith(";"):
+            return i + 1
+        if not seen_open and i > start_idx + 40:
+            return start_idx + 1
+    return min(len(lines), limit) if seen_open else start_idx + 1
+
+
+# --- Python extractor (upstream extractPythonSymbols, simplified) ---
+# Upstream tracks triple-quoted strings, f-string expressions, bracket
+# depth and decorators across ~700 lines. This port keeps the observable
+# contract: `class` / `def` / `async def` at any indent, endLine from
+# indentation, decorators folded into the symbol span, methods at
+# depth 1, plus a `detail` for Flask/FastAPI-style route decorators.
+_PY_DEF_RE = re.compile(r"^([ \t]*)(async\s+def|def|class)\s+([A-Za-z_]\w*)")
+_PY_ROUTE_RE = re.compile(
+    r"@\s*(?:\w+\.)*(get|post|put|patch|delete|route)\s*\(\s*['\"]([^'\"]+)['\"]")
+
+
+def _py_indent(line):
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
+
+
+def _extract_python_symbols(lines):
+    symbols = []
+    in_triple = None
+    # First pass: mark lines inside triple-quoted strings. Single- and
+    # double-quoted strings are tracked too, so a triple-quote sequence
+    # inside a literal (e.g. line.startswith('"""', j)) does not open a
+    # string that swallows the rest of the file.
+    in_string = [False] * len(lines)
+    for i, line in enumerate(lines):
+        in_string[i] = in_triple is not None
+        j = 0
+        single = None
+        while j < len(line):
+            if in_triple:
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line.startswith(in_triple, j):
+                    in_triple = None
+                    j += 3
+                    continue
+                j += 1
+            elif single:
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == single:
+                    single = None
+                j += 1
+            else:
+                if line[j] == "#":
+                    break
+                if line.startswith('"""', j) or line.startswith("'''", j):
+                    q = line[j:j + 3]
+                    end = line.find(q, j + 3)
+                    if end == -1:
+                        in_triple = q
+                        break
+                    j = end + 3
+                    continue
+                if line[j] in ("'", '"'):
+                    single = line[j]
+                    j += 1
+                    continue
+                j += 1
+    for i, line in enumerate(lines):
+        if in_string[i]:
+            continue
+        m = _PY_DEF_RE.match(line)
+        if not m:
+            continue
+        indent_str, kw, name = m.group(1), m.group(2), m.group(3)
+        indent = len(indent_str.expandtabs(4))
+        # Decorators immediately above (consecutive @ lines, same indent).
+        start = i
+        detail = None
+        k = i - 1
+        while k >= 0:
+            prev = lines[k]
+            stripped = prev.strip()
+            if not stripped:
+                break
+            if stripped.startswith("@") and _py_indent(prev) == indent:
+                start = k
+                rm = _PY_ROUTE_RE.search(stripped)
+                if rm:
+                    detail = f"{rm.group(1).upper()} {rm.group(2)}"
+                k -= 1
+                continue
+            break
+        # End line: last line before the next code line at <= indent.
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            nxt = lines[j]
+            stripped = nxt.strip()
+            if not stripped or stripped.startswith("#") or in_string[j]:
+                continue
+            if _py_indent(nxt) <= indent:
+                end = j
+                break
+        end_line = max(i + 1, end)
+        while end_line > i + 1 and not lines[end_line - 1].strip():
+            end_line -= 1
+        if kw == "class":
+            kind, depth = "class", 1 if indent > 0 else 0
+        else:
+            kind, depth = ("function", 0) if indent == 0 else ("method", 1)
+        symbols.append({
+            "kind": kind, "name": name,
+            "startLine": start + 1, "endLine": end_line, "depth": depth,
+            **({"detail": detail} if detail else {}),
+        })
+    return symbols
+
+
+# --- C-like extractor (upstream extractCLikeSymbols) ---
+# Type / fun|func / C-method regexes and the excluded-name set are ported
+# from upstream; end lines come from the brace scanner above.
+_C_TYPE_RE = re.compile(
+    r"^[ \t]{0,4}(?:(?:public|private|protected|internal|static|final|abstract|sealed|data|open|export|partial)\s+)*"
+    r"(class|interface|enum|struct|record|protocol|namespace)\s+([A-Za-z_]\w*)")
+_C_KW_FUNC_RE = re.compile(
+    r"^[ \t]{0,4}(?:(?:public|private|protected|internal|static|final|override|virtual|inline|async|suspend|open|mutating)\s+)*"
+    r"(?:fun|func)\s+([A-Za-z_]\w*)")
+_C_METHOD_RE = re.compile(
+    r"^[ \t]{0,4}(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|inline|constexpr|extern|async|synchronized|native|unsigned|signed|const)\s+)*"
+    r"(?:[A-Za-z_~][\w:<>, \[\]\s*&]*?\s+)([A-Za-z_~][\w:]*)\s*\([^;]*$")
+_C_EXCLUDED = {
+    "if", "for", "while", "switch", "catch", "else", "return", "sizeof",
+    "alignof", "decltype", "new", "delete", "throw", "typedef", "using",
+    "case",
+}
+
+
+def _extract_c_like_symbols(lines):
+    symbols = []
+    for i, line in enumerate(lines):
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith(("//", "/*", "*", "#")):
+            continue
+        tm = _C_TYPE_RE.match(line)
+        if tm:
+            symbols.append({
+                "kind": tm.group(1), "name": tm.group(2),
+                "startLine": i + 1,
+                "endLine": _brace_block_end(lines, i),
+                "depth": 1 if line[:1] in (" ", "\t") else 0,
+            })
+            continue
+        fm = _C_KW_FUNC_RE.match(line)
+        if fm:
+            indented = line[:1] in (" ", "\t")
+            symbols.append({
+                "kind": "method" if indented else "function",
+                "name": fm.group(1),
+                "startLine": i + 1,
+                "endLine": _brace_block_end(lines, i),
+                "depth": 1 if indented else 0,
+            })
+            continue
+        cm = _C_METHOD_RE.match(line)
+        if cm and cm.group(1) not in _C_EXCLUDED and "=" not in trimmed:
+            # Must open a brace block within the next few lines (upstream
+            # hasArrowOrBraceWithin, 8-line lookahead).
+            opens = False
+            for j in range(i, min(len(lines), i + 8)):
+                code = _strip_line_comment(lines[j])
+                if "{" in code:
+                    opens = True
+                    break
+                if code.rstrip().endswith(";"):
+                    break
+            if opens:
+                indented = line[:1] in (" ", "\t")
+                symbols.append({
+                    "kind": "method" if indented else "function",
+                    "name": cm.group(1),
+                    "startLine": i + 1,
+                    "endLine": _brace_block_end(lines, i),
+                    "depth": 1 if indented else 0,
+                })
+    return symbols
+
+
+# --- TS/JS extractor (upstream extractTsJsSymbols, simplified) ---
+# Same top-level patterns (class/interface/type/enum/function/arrow
+# const), methods inside the current class span, describe/it suites
+# and tests, and app/router route registrations. Upstream's full
+# template-literal / regex-literal brace scanner is replaced by the
+# simple comment/string-aware counter above.
+_TS_PATTERNS = [
+    (re.compile(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"), "class"),
+    (re.compile(r"^(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)"), "interface"),
+    (re.compile(r"^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*="), "type"),
+    (re.compile(r"^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)"), "enum"),
+    (re.compile(r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)"), "function"),
+    (re.compile(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)"), "function"),
+]
+_TS_ARROW_START_RE = re.compile(
+    r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(")
+_TS_METHOD_RE = re.compile(
+    r"^[ \t]{1,4}(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*"
+    r"([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(")
+_TS_CONTROL = {
+    "if", "for", "while", "switch", "catch", "else", "try", "return",
+    "new", "throw", "await", "super", "typeof", "delete",
+}
+_TS_ROUTE_RE = re.compile(
+    r"^[ \t]{1,6}(?:app|router|server|fastify)\.(get|post|put|patch|delete|all|route)\s*(?:<[^>]*>)?\(\s*['\"`]([^'\"`]+)['\"`]")
+_TS_SUITE_RE = re.compile(r"^(?:describe|suite)(?:\.(?:only|skip))?\s*\(\s*['\"`]([^'\"`]+)['\"`]")
+_TS_TEST_RE = re.compile(r"^[ \t]{0,4}(?:it|test)(?:\.(?:only|skip))?\s*\(\s*['\"`]([^'\"`]+)['\"`]")
+
+
+def _paren_call_end(lines, start_idx, max_scan=400):
+    depth = 0
+    seen = False
+    for i in range(start_idx, min(len(lines), start_idx + max_scan)):
+        code = _strip_line_comment(lines[i])
+        depth += code.count("(") - code.count(")")
+        if "(" in code:
+            seen = True
+        if seen and depth <= 0:
+            return i + 1
+    return start_idx + 1
+
+
+def _extract_ts_js_symbols(lines):
+    symbols = []
+    current_class_end = -1
+    current_fn_end = -1
+    current_suite_end = -1
+    for i, line in enumerate(lines):
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith(("//", "/*", "*")):
+            continue
+        matched_top = False
+        if not line.startswith((" ", "\t")):
+            for pat, kind in _TS_PATTERNS:
+                m = pat.match(line)
+                if m and m.group(1):
+                    end = _brace_block_end(lines, i)
+                    symbols.append({
+                        "kind": kind, "name": m.group(1),
+                        "startLine": i + 1, "endLine": end, "depth": 0,
+                    })
+                    if kind == "class":
+                        current_class_end = end
+                    elif kind == "function" and end - (i + 1) >= 40:
+                        current_fn_end = end
+                    matched_top = True
+                    break
+            if not matched_top:
+                ma = _TS_ARROW_START_RE.match(line)
+                if ma and ma.group(1) and any(
+                        "=>" in lines[j] for j in range(i, min(len(lines), i + 12))):
+                    end = _brace_block_end(lines, i)
+                    symbols.append({
+                        "kind": "function", "name": ma.group(1),
+                        "startLine": i + 1, "endLine": end, "depth": 0,
+                    })
+                    if end - (i + 1) >= 40:
+                        current_fn_end = end
+                    matched_top = True
+            if not matched_top:
+                ms = _TS_SUITE_RE.match(line)
+                if ms and ms.group(1):
+                    end = _paren_call_end(lines, i)
+                    symbols.append({
+                        "kind": "suite", "name": ms.group(1)[:64],
+                        "startLine": i + 1, "endLine": end, "depth": 0,
+                    })
+                    current_suite_end = end
+                    matched_top = True
+        if not matched_top and i + 1 <= current_class_end:
+            mm = _TS_METHOD_RE.match(line)
+            if mm and mm.group(1) and mm.group(1) not in _TS_CONTROL:
+                opens = any("{" in _strip_line_comment(lines[j])
+                            for j in range(i, min(len(lines), i + 10)))
+                if opens:
+                    symbols.append({
+                        "kind": "method", "name": mm.group(1),
+                        "startLine": i + 1,
+                        "endLine": _brace_block_end(lines, i), "depth": 1,
+                    })
+        elif not matched_top and i + 1 <= current_fn_end:
+            mr = _TS_ROUTE_RE.match(line)
+            if mr and mr.group(1) and mr.group(2):
+                symbols.append({
+                    "kind": "route",
+                    "name": f"{mr.group(1).upper()} {mr.group(2)}",
+                    "startLine": i + 1,
+                    "endLine": _paren_call_end(lines, i), "depth": 1,
+                })
+        elif not matched_top:
+            mt = _TS_TEST_RE.match(line)
+            if mt and mt.group(1):
+                symbols.append({
+                    "kind": "test", "name": mt.group(1)[:64],
+                    "startLine": i + 1,
+                    "endLine": _paren_call_end(lines, i),
+                    "depth": 1 if i + 1 <= current_suite_end else 0,
+                })
+    return symbols
+
+
+# --- Markdown extractor (upstream extractMarkdownSymbols, ported) ---
+def _extract_markdown_symbols(lines):
+    raw = []
+    in_fence = False
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*(`{3,}|~{3,})", line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = re.match(r"^(#{1,4})\s+(.+?)\s*#*\s*$", line)
+        if m:
+            raw.append({"level": len(m.group(1)), "name": m.group(2),
+                        "startLine": i + 1})
+    out = []
+    for idx, item in enumerate(raw):
+        end_line = len(lines)
+        for j in range(idx + 1, len(raw)):
+            if raw[j]["level"] <= item["level"]:
+                end_line = raw[j]["startLine"] - 1
+                break
+        out.append({
+            "kind": f"h{item['level']}", "name": item["name"],
+            "startLine": item["startLine"],
+            "endLine": max(item["startLine"], end_line),
+            "depth": item["level"] - 1,
+        })
+    return out
+
+
+def _extract_symbols_for_path(abs_path, lines):
+    """Dispatch by extension, mirroring upstream extractSymbolsFromLines.
+    Unknown extensions fall back to the TS/JS extractor, as upstream does.
+    One fork addition: extensionless files with a python shebang (the
+    fork's own `env/overlay/bin/*` scripts, incl. this server) use the
+    Python extractor — upstream's extension-only dispatch finds nothing
+    in them."""
+    ext = os.path.splitext(abs_path)[1].lower()
+    if ext in (".py", ".pyi"):
+        return _extract_python_symbols(lines)
+    if ext in (".java", ".kt", ".kts", ".cs", ".swift", ".c", ".cc",
+               ".cpp", ".h", ".hpp"):
+        return _extract_c_like_symbols(lines)
+    if ext in (".md", ".mdx"):
+        return _extract_markdown_symbols(lines)
+    if not ext:
+        for line in lines[:3]:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith("#!") and "python" in stripped:
+                return _extract_python_symbols(lines)
+            break
+    return _extract_ts_js_symbols(lines)
+
+
+def _pack_outline_to_budget(header, symbols, char_budget, byte_budget):
+    """Simplified mirror of upstream packOutlineToBudget: if the full
+    outline fits, return it. Otherwise keep all top-level symbols, then
+    backfill nested symbols in order while they fit, and append an
+    omission footer for whatever is left. If even the top-level symbols
+    do not fit, truncate them from the end with a top-level footer."""
+    items = [(s, _format_symbol_line(s)) for s in symbols]
+
+    def _cost(text):
+        return len(text) + 1, len(text.encode("utf-8", errors="replace")) + 1
+
+    full = header + "\n" + "\n".join(t for _, t in items)
+    if len(full) <= char_budget and len(full.encode("utf-8")) <= byte_budget:
+        return full
+
+    min_depth = min((s["depth"] for s, _ in items), default=0)
+    top = [(s, t) for s, t in items if s["depth"] == min_depth]
+    nested = [(s, t) for s, t in items if s["depth"] != min_depth]
+    used_chars, used_bytes = len(header), len(header.encode("utf-8"))
+    kept = []
+    omitted_nested = len(nested)
+    for s, t in top:
+        c, b = _cost(t)
+        if used_chars + c <= char_budget and used_bytes + b <= byte_budget:
+            kept.append(t)
+            used_chars += c
+            used_bytes += b
+    if len(kept) < len(top):
+        omitted_top = len(top) - len(kept)
+        first = top[len(kept)][0]
+        # Upstream's pickTopLevelOmissionFooter: try the longest footer
+        # first, fall back to shorter ones, dropping kept lines until
+        # header + lines + footer fits the budget.
+        footers = [
+            (f"\n... (+{omitted_top} more top-level symbols in "
+             f"L{first['startLine']}-L{first['endLine']} omitted; "
+             f"use read_file)"),
+            (f"\n... (+{omitted_top} more in "
+             f"L{first['startLine']}-L{first['endLine']} omitted)"),
+            f"\n... (+{omitted_top} L{first['startLine']}-L{first['endLine']})",
+        ]
+        for footer in footers:
+            while kept:
+                candidate = header + "\n" + "\n".join(kept) + footer
+                if (len(candidate) <= char_budget
+                        and len(candidate.encode("utf-8")) <= byte_budget):
+                    return candidate
+                kept.pop()
+            candidate = header + footer
+            if (len(candidate) <= char_budget
+                    and len(candidate.encode("utf-8")) <= byte_budget):
+                return candidate
+        # Even the header alone exceeds the budget: hard-truncate it.
+        return header[:char_budget]
+    for s, t in nested:
+        c, b = _cost(t)
+        footer_len = (len(f"\n... (+{omitted_nested - 1} nested symbols omitted)")
+                      if omitted_nested > 1 else 0)
+        if (used_chars + c + footer_len <= char_budget
+                and used_bytes + b + footer_len <= byte_budget):
+            kept.append(t)
+            used_chars += c
+            used_bytes += b
+            omitted_nested -= 1
+        else:
+            break
+    out = header + "\n" + "\n".join(kept)
+    if omitted_nested > 0:
+        out += f"\n... (+{omitted_nested} nested symbols omitted)"
+    return out
+
+
+def handle_quick_outline(args):
+    """quick_outline: flat paths[] -> per-file symbol outlines.
+    Mirrors upstream runQuickOutline + runReadSlices (outlines only):
+    max 40 paths, maxChars default 8500 clamped to [1000, 8800],
+    8800 UTF-8 bytes total. Per-file failures become ERROR sections;
+    only argument validation fails the whole call."""
+    paths = args.get("paths")
+    if paths is None:
+        return {"ok": False,
+                "error": "Error: provide at least one file path in 'paths'."}
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, list):
+        return {"ok": False,
+                "error": "Error: 'paths' must be an array of non-empty file path strings."}
+    for idx, item in enumerate(paths):
+        if not isinstance(item, str) or not item.strip():
+            return {"ok": False, "error": (
+                f"Error: paths[{idx}] must be a non-empty file path string.")}
+    if len(paths) == 0:
+        return {"ok": False,
+                "error": "Error: provide at least one file path in 'paths'."}
+    if len(paths) > QUICK_OUTLINE_MAX_FILES:
+        return {"ok": False, "error": (
+            f"Error: limit exceeded (max {QUICK_OUTLINE_MAX_FILES} paths per call).")}
+
+    try:
+        base = _outline_workspace(args.get("cwd"))
+    except ValueError as e:
+        return {"ok": False, "error": f"Error: {e}"}
+
+    raw_max = args.get("maxChars", QUICK_OUTLINE_DEFAULT_MAX_CHARS)
+    try:
+        max_chars = int(raw_max)
+    except (TypeError, ValueError):
+        max_chars = QUICK_OUTLINE_DEFAULT_MAX_CHARS
+    max_chars = max(1000, min(QUICK_OUTLINE_MAX_BYTES, max_chars))
+    max_bytes = QUICK_OUTLINE_MAX_BYTES
+
+    sections = []
+    total_symbols = 0
+    for raw_path in paths:
+        try:
+            abs_path, rel = _resolve_outline_path(raw_path, base)
+        except ValueError as e:
+            display = str(raw_path).strip().replace(os.sep, "/")
+            sections.append(f"## Outline: {display}\nERROR: {e}")
+            continue
+        try:
+            lines = _read_outline_lines(abs_path)
+        except (OSError, UnicodeDecodeError) as e:
+            sections.append(f"## Outline: {rel}\nERROR: cannot read file: {e}")
+            continue
+        symbols = _extract_symbols_for_path(abs_path, lines)
+        total_symbols += len(symbols)
+        header = f"## Outline: {rel} ({len(lines)} lines)"
+        if not symbols:
+            sections.append(f"{header}\n(no top-level symbols detected)")
+            continue
+        sections.append((header, symbols))
+
+    separator = "\n\n"
+    # Water-filling, simplified: if the joined output fits, use it as-is;
+    # otherwise give each outline section an equal share of the budget
+    # (upstream computeWaterFillBudgets) and pack each to its share.
+    def _render(sections, per_section):
+        rendered = []
+        for entry in sections:
+            if isinstance(entry, str):
+                rendered.append(entry)
+            else:
+                header, symbols = entry
+                ch, by = per_section
+                rendered.append(
+                    _pack_outline_to_budget(header, symbols, ch, by))
+        return separator.join(rendered)
+
+    full = _render(sections, (max_chars, max_bytes))
+    if len(full) <= max_chars and len(full.encode("utf-8")) <= max_bytes:
+        text = full
+    else:
+        n = max(1, len(sections))
+        sep_chars = len(separator) * max(0, n - 1)
+        sep_bytes = len(separator.encode("utf-8")) * max(0, n - 1)
+        share_chars = max(0, (max_chars - sep_chars) // n)
+        share_bytes = max(0, (max_bytes - sep_bytes) // n)
+        text = _render(sections, (share_chars, share_bytes))
+        # Upstream applies the batch tip only when it fits the budget.
+        if len(sections) > 20:
+            tip = QUICK_OUTLINE_BATCH_TIP
+            if (len(text) + len(tip) <= max_chars
+                    and len((text + tip).encode("utf-8")) <= max_bytes):
+                text += tip
+
+    return {
+        "ok": True,
+        "workspace": base,
+        "files": len(paths),
+        "symbols": total_symbols,
+        "outline": text,
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -582,6 +1330,44 @@ TOOLS = [
         },
     },
     {
+        "name": "quick_outline",
+        "description": (
+            "Fast symbol/section line-range outlines for large files "
+            "(Python, Java/Kotlin, TS/JS, Markdown; prefer 10-20, max 40 "
+            "files) before parallel ranged read_file(StartLine, EndLine). "
+            "Heuristic regex outlines, not AST. Read-only; paths must stay "
+            "inside the workspace (the `cwd` argument, $AGY_WORKSPACE, or "
+            "the server working directory); .git internals and symlink "
+            "escapes are refused. maxChars default 8500; 8800 UTF-8 bytes "
+            "total."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {
+                    "type": "string",
+                    "description": "Workspace directory the paths resolve against.",
+                },
+                "paths": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": {"type": "string"},
+                    "description": "Files to outline, relative to cwd or absolute inside it.",
+                },
+                "maxChars": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 8800,
+                    "default": 8500,
+                    "description": "Maximum outline characters to return.",
+                },
+            },
+            "required": ["paths"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "android_schedule_task",
         "description": (
             "Manage autonomous background cron, delay, interval, file/GitHub/battery watcher "
@@ -1002,6 +1788,7 @@ TOOL_HANDLERS = {
     "android_torch": handle_torch,
     "android_shizuku_exec": handle_shizuku_exec,
     "android_browser_automate": handle_browser_automate,
+    "quick_outline": handle_quick_outline,
     "android_schedule_task": handle_schedule_task,
 }
 
